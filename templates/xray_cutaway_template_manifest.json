@@ -1,0 +1,108 @@
+{
+  "schema_version": "1.0.0",
+  "template_id": "XRAY_CUTAWAY_M4PRO_STAGE_V1",
+  "engine_mode": "XRAY_CUTAWAY_M4PRO",
+  "stage": "xray_cutaway_studio",
+  "target_hardware": {
+    "platform": "Apple Silicon M4 Pro",
+    "unified_memory_gb": 24,
+    "gpu_backend": "METAL",
+    "blender_min_version": "4.2 LTS"
+  },
+  "render_profiles": {
+    "default": {
+      "engine": "BLENDER_EEVEE_NEXT_METAL",
+      "blender_engine_id": "BLENDER_EEVEE_NEXT",
+      "estimated_minutes_per_episode": "15-40",
+      "color_management": "AgX"
+    },
+    "overnight": {
+      "engine": "BLENDER_CYCLES_METAL",
+      "blender_engine_id": "CYCLES",
+      "cycles_samples_range": [32, 64],
+      "default_samples": 48,
+      "oidn_denoise": true,
+      "estimated_minutes_per_episode": "60-150"
+    }
+  },
+  "output_contract": {
+    "aspect_ratio": "9:16",
+    "resolution": { "width": 1080, "height": 1920 },
+    "fps": 30,
+    "target_duration_sec_range": [45.0, 58.0],
+    "clean_master_zero_text": true,
+    "bilingual_outputs": ["FINAL_EN.mp4", "FINAL_VN.mp4"],
+    "audio_target_lufs": -14.1,
+    "font_family": "Be Vietnam Pro",
+    "subtitle_anchor_height_pct": 65,
+    "subtitle_margin_v_pct": 35,
+    "active_word_cue_words_range": [2, 5],
+    "contact_sheet_gate": {
+      "enabled": true,
+      "resolution": "360p",
+      "frames_range": [6, 9]
+    }
+  },
+  "geometry_budget": {
+    "unit_scale_m_per_bu": 1.0,
+    "up_axis": "Z",
+    "hero_max_triangles": 60000,
+    "scene_max_triangles": 150000,
+    "max_embedded_texture_px": 2048
+  },
+  "xray_visual_system": {
+    "studio_background_hex": "#081120",
+    "glass_shell": {
+      "material_name": "Mat_XRay_Glass_Fresnel",
+      "shader": "fresnel_glass",
+      "ior": 1.2,
+      "opacity": 0.22,
+      "tint_hex": "#38BDF8"
+    },
+    "cutaway_plane": {
+      "cutter_object": "XRay_Cutter_Box",
+      "allowed_boolean_modes": ["EXACT", "FAST"],
+      "allowed_axes": ["X", "Y", "Z", "OBLIQUE"]
+    },
+    "semantic_palette": {
+      "flow_airflow_water_hex": "#06B6D4",
+      "force_pressure_stress_hex": "#F97316",
+      "structural_neutral_hex": "#CBD5E1"
+    }
+  },
+  "character_lock": {
+    "level": "Level-1",
+    "anchor_empty_name": "Anchor_Level1_Character_Slot",
+    "allowed_character_levels": [
+      "none",
+      "mixamo_lowpoly_mannequin",
+      "bean_mascot"
+    ],
+    "facial_rig_enabled": false,
+    "lip_sync_enabled": false,
+    "hair_cloth_sim_enabled": false,
+    "finger_sim_enabled": false
+  },
+  "forbidden_simulations": [
+    "flip_fluids",
+    "mantaflow",
+    "ocean_sim",
+    "vdb_smoke",
+    "vdb_fire",
+    "rigid_body_fracture",
+    "realistic_human_rig",
+    "facial_rig",
+    "lip_sync",
+    "cloth_hair_sim"
+  ],
+  "safety_and_opsec": {
+    "no_weapons": true,
+    "no_gore": true,
+    "opsec_no_vessel_names": true,
+    "civilian_evergreen": true,
+    "storage_policy": "0pct_vps_cloud_only"
+  },
+  "stage_builder_script": "engine_blueprint/templates/xray_cutaway_stage_builder.py",
+  "asset_vault_folder_name": "02_3D_ASSET_VAULT",
+  "asset_vault_folder_env": "EXPLAINER3D_DRIVE_VAULT_FOLDER_ID"
+}

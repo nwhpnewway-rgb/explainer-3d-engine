@@ -1,0 +1,109 @@
+{
+  "schema_version": "1.0.0",
+  "vault_folder_name": "02_3D_ASSET_VAULT",
+  "vault_folder_id_env": "EXPLAINER3D_DRIVE_VAULT_FOLDER_ID",
+  "storage_policy": "0pct_vps_cloud_only",
+  "scene_max_triangles": 150000,
+  "hero_max_triangles": 60000,
+  "max_texture_resolution_px": 2048,
+  "updated_date": "2026-12-08",
+  "assets": [
+    {
+      "asset_id": "aviation_plug_door_v1",
+      "filename": "aviation_plug_door_v1.glb",
+      "domain": "aviation",
+      "role": "hero",
+      "status": "planned_awaiting_upload",
+      "unit_scale_m_per_bu": 1.0,
+      "up_axis": "Z",
+      "textures_embedded": true,
+      "max_texture_resolution_px": 2048,
+      "tris": 42000,
+      "bounding_box_m": [1.05, 0.28, 1.92],
+      "cutaway_checklist": {
+        "hollow_cutaway_ready": true,
+        "manifold_shell": true,
+        "separate_outer_shell_mesh": true,
+        "clean_normals": true,
+        "applied_transforms": true
+      },
+      "provenance": {
+        "license": "CC0",
+        "cost_usd": 0,
+        "source_origin": "Procedural CAD / Open CC0 Airliner Plug Door Mesh",
+        "source_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "attribution_required": false
+      },
+      "safety": {
+        "no_weapons": true,
+        "no_gore": true,
+        "civilian_evergreen": true
+      }
+    },
+    {
+      "asset_id": "aviation_cabin_fuselage_section_v1",
+      "filename": "aviation_cabin_fuselage_section_v1.glb",
+      "domain": "aviation",
+      "role": "environment",
+      "status": "planned_awaiting_upload",
+      "unit_scale_m_per_bu": 1.0,
+      "up_axis": "Z",
+      "textures_embedded": true,
+      "max_texture_resolution_px": 2048,
+      "tris": 38000,
+      "bounding_box_m": [3.8, 4.2, 3.6],
+      "cutaway_checklist": {
+        "hollow_cutaway_ready": true,
+        "manifold_shell": true,
+        "separate_outer_shell_mesh": true,
+        "clean_normals": true,
+        "applied_transforms": true
+      },
+      "provenance": {
+        "license": "CC-BY",
+        "cost_usd": 0,
+        "source_origin": "Open Civilian Cabin Fuselage Cutaway Section",
+        "source_url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution_required": true,
+        "attribution_text": "Civilian cabin fuselage cutaway geometry licensed under CC-BY 4.0"
+      },
+      "safety": {
+        "no_weapons": true,
+        "no_gore": true,
+        "civilian_evergreen": true
+      }
+    },
+    {
+      "asset_id": "character_lowpoly_mannequin_v1",
+      "filename": "character_lowpoly_mannequin_v1.glb",
+      "domain": "character",
+      "role": "mannequin",
+      "status": "planned_awaiting_upload",
+      "unit_scale_m_per_bu": 1.0,
+      "up_axis": "Z",
+      "textures_embedded": true,
+      "max_texture_resolution_px": 1024,
+      "tris": 12000,
+      "bounding_box_m": [0.55, 0.35, 1.72],
+      "cutaway_checklist": {
+        "hollow_cutaway_ready": false,
+        "manifold_shell": true,
+        "separate_outer_shell_mesh": false,
+        "clean_normals": true,
+        "applied_transforms": true
+      },
+      "provenance": {
+        "license": "CC0",
+        "cost_usd": 0,
+        "source_origin": "Level-1 Low-Poly Neutral Scale Mannequin (0% facial rig, 0% lip-sync)",
+        "source_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "attribution_required": false
+      },
+      "safety": {
+        "no_weapons": true,
+        "no_gore": true,
+        "civilian_evergreen": true
+      }
+    }
+  ]
+}

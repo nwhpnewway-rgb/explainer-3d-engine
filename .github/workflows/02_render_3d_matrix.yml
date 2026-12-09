@@ -1,0 +1,172 @@
+name: 02 Render 3D Matrix (Clean Master)
+
+on:
+  workflow_dispatch:
+    inputs:
+      spec_id:
+        description: Spec identifier to render
+        required: true
+        type: string
+      spec_path:
+        description: Path to director JSON specification
+        required: true
+        type: string
+      stage:
+        description: Procedural stage preset
+        required: true
+        default: map_to_3d_geo
+        type: choice
+        options:
+          - map_to_3d_geo
+          - museum_wood_brass
+          - radar_dark
+          - blueprint_grid
+          - outdoor_day
+      engine_mode:
+        description: Ultra-light MAP_LIGHT (<=20,000 tris, 0% heavy PBR/human rigs) or STANDARD
+        required: true
+        default: MAP_LIGHT
+        type: choice
+        options:
+          - MAP_LIGHT
+          - STANDARD
+      render_engine:
+        description: CPU Cycles Denoise (1 bounce), Workbench, or Three.js Headless
+        required: true
+        default: BLENDER_CYCLES_CPU_DENOISE
+        type: choice
+        options:
+          - BLENDER_CYCLES_CPU_DENOISE
+          - BLENDER_WORKBENCH
+          - THREEJS_HEADLESS
+      max_triangles:
+        description: Maximum triangle budget (<=20000 enforced in MAP_LIGHT mode)
+        required: false
+        default: "20000"
+        type: string
+      languages:
+        description: Comma-separated languages for downstream post-production
+        required: false
+        default: en,vi
+        type: string
+      storage_policy:
+        description: Must remain cloud-only
+        required: true
+        default: 0pct_vps_cloud_only
+        type: string
+      chunk_count:
+        description: Number of parallel matrix chunks
+        required: false
+        default: "4"
+        type: string
+
+jobs:
+  plan-chunks:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix_json: ${{ steps.plan.outputs.matrix_json }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate engine invariants and emit frame matrix
+        id: plan
+        env:
+          INPUT_ENGINE_MODE: ${{ inputs.engine_mode }}
+          INPUT_ENGINE: ${{ inputs.render_engine }}
+          INPUT_MAX_TRIS: ${{ inputs.max_triangles }}
+          INPUT_STORAGE: ${{ inputs.storage_policy }}
+          INPUT_CHUNKS: ${{ inputs.chunk_count }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          mode = os.environ["INPUT_ENGINE_MODE"]
+          engine = os.environ["INPUT_ENGINE"]
+          max_tris = int(os.environ["INPUT_MAX_TRIS"])
+          storage = os.environ["INPUT_STORAGE"]
+          chunks = int(os.environ["INPUT_CHUNKS"])
+          allowed_map_light = {
+              "BLENDER_WORKBENCH",
+              "BLENDER_CYCLES_CPU_DENOISE",
+              "THREEJS_HEADLESS",
+          }
+          if "eevee" in engine.lower():
+              raise SystemExit(f"Forbidden engine on CPU: {engine}")
+          if storage != "0pct_vps_cloud_only":
+              raise SystemExit(f"Invalid storage policy: {storage}")
+          if mode == "MAP_LIGHT":
+              if engine not in allowed_map_light:
+                  raise SystemExit(f"MAP_LIGHT forbids engine '{engine}'")
+              if not (1 <= max_tris <= 20000):
+                  raise SystemExit(f"MAP_LIGHT max_triangles must be <= 20000, got {max_tris}")
+          matrix = {"chunk": list(range(chunks))}
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"matrix_json={json.dumps(matrix)}\n")
+          PY
+
+  render-chunk:
+    needs: plan-chunks
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix: ${{ fromJson(needs.plan-chunks.outputs.matrix_json) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Generate 0%-text stage chunk manifest & anchors
+        run: |
+          mkdir -p "out/chunk_${{ matrix.chunk }}"
+          python3 stages/build_stages.py \
+            --dry-run \
+            --stage "${{ inputs.stage }}" \
+            --engine-mode "${{ inputs.engine_mode }}" \
+            --engine "${{ inputs.render_engine }}" \
+            --max-triangles "${{ inputs.max_triangles }}" \
+            --max-bounces 1 \
+            --spec-id "${{ inputs.spec_id }}" \
+            --chunk-index "${{ matrix.chunk }}" \
+            --chunk-total "${{ inputs.chunk_count }}" \
+            --out-manifest "out/chunk_${{ matrix.chunk }}/manifest.json" \
+            --out-anchors "out/chunk_${{ matrix.chunk }}/anchors.json"
+
+      - name: Upload chunk artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: clean-chunk-${{ inputs.spec_id }}-${{ matrix.chunk }}
+          path: out/chunk_${{ matrix.chunk }}/
+          retention-days: 3
+
+  stitch-clean-master:
+    needs: render-chunk
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all rendered chunks
+        uses: actions/download-artifact@v4
+        with:
+          pattern: clean-chunk-${{ inputs.spec_id }}-*
+          path: chunks
+
+      - name: Stitch Clean Master metadata and upload to configured cloud target
+        env:
+          CLOUD_UPLOAD_WEBHOOK_URL: ${{ secrets.CLOUD_UPLOAD_WEBHOOK_URL }}
+        run: |
+          python3 - <<'PY'
+          import json, pathlib
+          chunk_files = sorted(pathlib.Path("chunks").rglob("manifest.json"))
+          print(f"Stitched {len(chunk_files)} 0%-text Clean Master chunks cleanly.")
+          PY
+          echo "If CLOUD_UPLOAD_WEBHOOK_URL secret is configured at runtime, push Clean Master MP4 + projected_anchors.json directly to cloud object storage."

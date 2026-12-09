@@ -1,0 +1,183 @@
+name: 01 Preview QA (360p Contact Sheet)
+
+on:
+  workflow_dispatch:
+    inputs:
+      spec_id:
+        description: Spec identifier to preview
+        required: true
+        type: string
+      spec_path:
+        description: Path to director JSON specification
+        required: true
+        type: string
+      stage:
+        description: Procedural stage preset
+        required: true
+        default: map_to_3d_geo
+        type: choice
+        options:
+          - map_to_3d_geo
+          - museum_wood_brass
+          - radar_dark
+          - blueprint_grid
+          - outdoor_day
+      engine_mode:
+        description: Ultra-light MAP_LIGHT (<=20,000 tris, 0% heavy PBR/human rigs) or STANDARD
+        required: true
+        default: MAP_LIGHT
+        type: choice
+        options:
+          - MAP_LIGHT
+          - STANDARD
+      render_engine:
+        description: CPU or headless rendering engine (1-bounce Cycles, Workbench, or Three.js Headless)
+        required: true
+        default: BLENDER_WORKBENCH
+        type: choice
+        options:
+          - BLENDER_WORKBENCH
+          - BLENDER_CYCLES_CPU_DENOISE
+          - THREEJS_HEADLESS
+      max_triangles:
+        description: Maximum triangle budget (<=20000 enforced in MAP_LIGHT mode)
+        required: false
+        default: "20000"
+        type: string
+      contact_sheet_frames:
+        description: Number of 360p frames in lightweight preview contact sheet (6-9)
+        required: false
+        default: "9"
+        type: choice
+        options:
+          - "6"
+          - "7"
+          - "8"
+          - "9"
+      preview_resolution:
+        description: Preview tile resolution for contact sheet verification
+        required: false
+        default: 360p
+        type: choice
+        options:
+          - 360p
+      languages:
+        description: Comma-separated output languages
+        required: false
+        default: en,vi
+        type: string
+      storage_policy:
+        description: Must remain cloud-only
+        required: true
+        default: 0pct_vps_cloud_only
+        type: string
+      dry_run:
+        description: Run manifest, projected-anchor, and 360p contact sheet dry-run without Blender binary
+        required: false
+        default: true
+        type: boolean
+
+jobs:
+  preview-qa:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Enforce MAP_LIGHT engine, triangle budget, and cloud storage invariants
+        env:
+          INPUT_ENGINE_MODE: ${{ inputs.engine_mode }}
+          INPUT_ENGINE: ${{ inputs.render_engine }}
+          INPUT_STAGE: ${{ inputs.stage }}
+          INPUT_MAX_TRIS: ${{ inputs.max_triangles }}
+          INPUT_FRAMES: ${{ inputs.contact_sheet_frames }}
+          INPUT_RES: ${{ inputs.preview_resolution }}
+          INPUT_STORAGE: ${{ inputs.storage_policy }}
+        run: |
+          python3 - <<'PY'
+          import os
+          mode = os.environ["INPUT_ENGINE_MODE"]
+          engine = os.environ["INPUT_ENGINE"]
+          stage = os.environ["INPUT_STAGE"]
+          max_tris = int(os.environ["INPUT_MAX_TRIS"])
+          frames = int(os.environ["INPUT_FRAMES"])
+          res = os.environ["INPUT_RES"]
+          storage = os.environ["INPUT_STORAGE"]
+
+          allowed_map_light = {
+              "BLENDER_WORKBENCH",
+              "BLENDER_CYCLES_CPU_DENOISE",
+              "THREEJS_HEADLESS",
+          }
+          if "eevee" in engine.lower():
+              raise SystemExit(f"Forbidden engine on CPU: {engine}")
+          if storage != "0pct_vps_cloud_only":
+              raise SystemExit(f"Invalid storage policy: {storage}")
+          if not (6 <= frames <= 9):
+              raise SystemExit(f"contact_sheet_frames must be 6-9, got {frames}")
+          if res != "360p":
+              raise SystemExit(f"Preview contact sheet resolution must be 360p, got {res}")
+          if mode == "MAP_LIGHT":
+              if stage != "map_to_3d_geo":
+                  raise SystemExit(f"MAP_LIGHT requires stage=map_to_3d_geo, got {stage}")
+              if engine not in allowed_map_light:
+                  raise SystemExit(f"MAP_LIGHT forbids engine '{engine}'")
+              if not (1 <= max_tris <= 20000):
+                  raise SystemExit(f"MAP_LIGHT max_triangles must be <= 20000, got {max_tris}")
+          print(
+              f"Policy OK: mode={mode}, stage={stage}, engine={engine}, "
+              f"max_triangles={max_tris}, contact_sheet={frames}x{res}, storage={storage}"
+          )
+          PY
+
+      - name: Build procedural preview manifest, anchors, and 6-9 frame 360p contact sheet
+        run: |
+          mkdir -p out/preview
+          python3 stages/build_stages.py \
+            --dry-run \
+            --stage "${{ inputs.stage }}" \
+            --engine-mode "${{ inputs.engine_mode }}" \
+            --engine "${{ inputs.render_engine }}" \
+            --max-triangles "${{ inputs.max_triangles }}" \
+            --max-bounces 1 \
+            --spec-id "${{ inputs.spec_id }}" \
+            --contact-sheet-frames "${{ inputs.contact_sheet_frames }}" \
+            --out-manifest out/preview/stage_manifest.json \
+            --out-anchors out/preview/projected_anchors.json \
+            --out-contact-sheet out/preview/contact_sheet_360p.png \
+            --out-contact-sheet-manifest out/preview/contact_sheet_manifest.json
+
+      - name: Verify 360p contact sheet PNG and optional live preview render hook
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          SPEC_ID: ${{ inputs.spec_id }}
+        run: |
+          python3 - <<'PY'
+          import json, pathlib
+          png_path = pathlib.Path("out/preview/contact_sheet_360p.png")
+          meta = json.loads(pathlib.Path("out/preview/contact_sheet_manifest.json").read_text(encoding="utf-8"))
+          assert png_path.exists() and png_path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+          assert meta["resolution"] == "360p"
+          assert 6 <= meta["frame_count"] <= 9
+          print(
+              f"360p Contact Sheet ready: frames={meta['frame_count']}, "
+              f"sheet={meta['sheet_dimensions']['width']}x{meta['sheet_dimensions']['height']}, "
+              f"bytes={meta['png_bytes']}"
+          )
+          PY
+
+      - name: Upload lightweight 360p contact sheet preview artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview-contact-sheet-360p-${{ inputs.spec_id }}
+          path: |
+            out/preview/contact_sheet_360p.png
+            out/preview/contact_sheet_manifest.json
+            out/preview/stage_manifest.json
+            out/preview/projected_anchors.json
+          retention-days: 3

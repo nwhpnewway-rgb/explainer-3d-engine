@@ -1,0 +1,1193 @@
+#!/usr/bin/env python3
+"""Tier-5 Post-Production Runner (2D HUD, Active-Word Subtitles & -14.1 LUFS TTS).
+
+Designed to run identically on GitHub Actions runners and isolated cloud
+sandboxes by attaching localized 2D HUD overlays, Active-Word Highlight
+subtitles (Be Vietnam Pro, 0% '~' tilde in Vietnamese), and VieNeu-TTS v3 Turbo
+voice tracks onto the 0%-text Clean Master video without re-rendering 3D.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import struct
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+TARGET_LUFS = -14.1
+DEFAULT_FONT_FAMILY = "Be Vietnam Pro"
+
+BRAND_PALETTE: dict[str, str] = {
+    "navy_base": "#0A1628",
+    "navy_gradient_top": "#13294B",
+    "navy_gradient_bottom": "#050C18",
+    "terrain_secondary_text": "#CBD5E1",
+    "cyan_primary": "#06B6D4",
+    "cyan_bright": "#38BDF8",
+    "orange_accent": "#F97316",
+}
+
+BRAND_PROFILES: dict[str, dict[str, Any]] = {
+    "EN": {
+        "lang": "en",
+        "channel": "ZeroMeridian",
+        "handle": "@zeromeridian3d",
+        "watermark_filename": "watermark_zeromeridian_en_transparent.png",
+        "expected_png_size": (377, 100),
+        "output_video": "FINAL_EN.mp4",
+    },
+    "VN": {
+        "lang": "vi",
+        "channel": "Kinh Tuyến Số 0",
+        "handle": "@kinhtuyenso0",
+        "watermark_filename": "watermark_kinhtuyenso0_vn_transparent.png",
+        "expected_png_size": (417, 100),
+        "output_video": "FINAL_VN.mp4",
+    },
+}
+
+DEFAULT_WATERMARK_X = 48
+DEFAULT_WATERMARK_Y = 110
+DEFAULT_WATERMARK_WIDTH = 270
+WATERMARK_WIDTH_MIN = 250
+WATERMARK_WIDTH_MAX = 290
+DEFAULT_WATERMARK_OPACITY = 0.80
+WATERMARK_OPACITY_MIN = 0.78
+WATERMARK_OPACITY_MAX = 0.85
+DEFAULT_WATERMARK_POSITION = "top-left"
+WATERMARK_POSITIONS = ("top-left", "top-right")
+WATERMARK_MIN_X = 24
+WATERMARK_MIN_Y = 90
+WATERMARK_RIGHT_COLUMN_PX = 140
+WATERMARK_SUBTITLE_ZONE_RATIO = 0.65
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+VN_SPOKEN_DIGIT_RE = re.compile(r"[0-9]")
+VN_SPOKEN_FORBIDDEN_SYMBOL_RE = re.compile(r"[°~%$€£¥±×÷/\\#@&^*+=<>|]")
+SPOKEN_UNIT_ABBREV_RE = re.compile(
+    r"\b(?:km/h|m/s|km|mm|cm|ms|kg|ft|psi|kpa|lbs|lb|mph|usd|utc|akst|akdt)\b",
+    re.IGNORECASE,
+)
+_EN_DIMENSION_RE = re.compile(r"\b(?:(?:2|2\.5|3)[Dd]|B2[BC]|4K)\b")
+_EN_THOUSANDS_RE = re.compile(r"^[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?$")
+_VN_THOUSANDS_RE = re.compile(r"^[1-9]\d{0,2}(?:\.\d{3})+(?:,\d+)?$")
+
+_VI_DIGITS = (
+    "không",
+    "một",
+    "hai",
+    "ba",
+    "bốn",
+    "năm",
+    "sáu",
+    "bảy",
+    "tám",
+    "chín",
+)
+_VI_SCALES = ("", "nghìn", "triệu", "tỷ")
+_VI_UNIT_SPOKEN = {
+    "km/h": "ki-lô-mét trên giờ",
+    "m/s": "mét trên giây",
+    "km": "ki-lô-mét",
+    "mm": "mi-li-mét",
+    "cm": "xen-ti-mét",
+    "ms": "mi-li-giây",
+    "kg": "ki-lô-gam",
+    "ft": "phít",
+    "psi": "pao trên in-chơ vuông",
+    "kPa": "ki-lô-pát-xcan",
+    "kpa": "ki-lô-pát-xcan",
+    "lbs": "pao",
+    "lb": "pao",
+    "m": "mét",
+    "h": "giờ",
+    "s": "giây",
+}
+
+_EN_ONES = (
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+    "eleven",
+    "twelve",
+    "thirteen",
+    "fourteen",
+    "fifteen",
+    "sixteen",
+    "seventeen",
+    "eighteen",
+    "nineteen",
+)
+_EN_TENS = (
+    "",
+    "",
+    "twenty",
+    "thirty",
+    "forty",
+    "fifty",
+    "sixty",
+    "seventy",
+    "eighty",
+    "ninety",
+)
+_EN_SCALES = ("", "thousand", "million", "billion")
+_EN_UNIT_SPOKEN = {
+    "km/h": "kilometers per hour",
+    "m/s": "meters per second",
+    "km": "kilometers",
+    "mm": "millimeters",
+    "cm": "centimeters",
+    "ms": "milliseconds",
+    "kg": "kilograms",
+    "ft": "feet",
+    "psi": "pounds per square inch",
+    "kPa": "kilopascals",
+    "kpa": "kilopascals",
+    "lbs": "pounds",
+    "lb": "pounds",
+    "m": "meters",
+    "h": "hours",
+    "s": "seconds",
+}
+
+
+def _vi_two_digits(n: int) -> str:
+    if n < 10:
+        return _VI_DIGITS[n]
+    if n < 20:
+        ones = n % 10
+        if ones == 0:
+            return "mười"
+        if ones == 5:
+            return "mười lăm"
+        return f"mười {_VI_DIGITS[ones]}"
+    tens, ones = divmod(n, 10)
+    prefix = f"{_VI_DIGITS[tens]} mươi"
+    if ones == 0:
+        return prefix
+    if ones == 1:
+        return f"{prefix} mốt"
+    if ones == 5:
+        return f"{prefix} lăm"
+    return f"{prefix} {_VI_DIGITS[ones]}"
+
+
+def _vi_three_digits(n: int, full: bool = False) -> str:
+    hundreds, rem = divmod(n, 100)
+    parts: list[str] = []
+    if hundreds > 0 or full:
+        parts.append(f"{_VI_DIGITS[hundreds]} trăm")
+        if rem == 0:
+            return " ".join(parts)
+        if rem < 10:
+            parts.append(f"linh {_VI_DIGITS[rem]}")
+            return " ".join(parts)
+    parts.append(_vi_two_digits(rem))
+    return " ".join(parts)
+
+
+def vi_integer_to_words(n: int) -> str:
+    """Convert an integer into pure Vietnamese words (0% digits)."""
+    if n < 0:
+        return f"âm {vi_integer_to_words(-n)}"
+    if n == 0:
+        return "không"
+    groups: list[int] = []
+    val = n
+    while val > 0:
+        groups.append(val % 1000)
+        val //= 1000
+
+    parts: list[str] = []
+    top_idx = len(groups) - 1
+    for idx in range(top_idx, -1, -1):
+        grp = groups[idx]
+        if grp == 0:
+            continue
+        chunk = _vi_three_digits(grp, full=(idx < top_idx))
+        scale = _VI_SCALES[idx] if idx < len(_VI_SCALES) else ""
+        parts.append(f"{chunk} {scale}".strip())
+    return " ".join(parts)
+
+
+def vi_number_to_words(raw: str) -> str:
+    """Convert an Arabic numeric string (integer, thousands-grouped, or decimal) into Vietnamese words using 'phảy'."""
+    text = raw.strip()
+    negative = text.startswith("-")
+    if negative:
+        text = text[1:]
+
+    if _VN_THOUSANDS_RE.fullmatch(text):
+        text = text.replace(".", "")
+    elif _EN_THOUSANDS_RE.fullmatch(text):
+        text = text.replace(",", "")
+
+    if "," in text or "." in text:
+        sep = "," if "," in text else "."
+        int_str, frac_str = text.split(sep, 1)
+        int_words = vi_integer_to_words(int(int_str)) if int_str else "không"
+        if frac_str.startswith("0") or len(frac_str) > 2:
+            frac_words = " ".join(_VI_DIGITS[int(ch)] for ch in frac_str if ch.isdigit())
+        else:
+            frac_words = vi_integer_to_words(int(frac_str))
+        spoken = f"{int_words} phảy {frac_words}".strip()
+    else:
+        spoken = vi_integer_to_words(int(text))
+    return f"âm {spoken}" if negative else spoken
+
+
+def _en_three_digits(n: int) -> str:
+    hundreds, rem = divmod(n, 100)
+    parts: list[str] = []
+    if hundreds > 0:
+        parts.append(f"{_EN_ONES[hundreds]} hundred")
+    if rem > 0:
+        if rem < 20:
+            parts.append(_EN_ONES[rem])
+        else:
+            tens, ones = divmod(rem, 10)
+            parts.append(f"{_EN_TENS[tens]}-{_EN_ONES[ones]}" if ones else _EN_TENS[tens])
+    return " ".join(parts)
+
+
+def en_integer_to_words(n: int) -> str:
+    """Convert an integer into pure English words (0% digits)."""
+    if n < 0:
+        return f"minus {en_integer_to_words(-n)}"
+    if n == 0:
+        return "zero"
+    groups: list[int] = []
+    val = n
+    while val > 0:
+        groups.append(val % 1000)
+        val //= 1000
+    parts: list[str] = []
+    for idx in range(len(groups) - 1, -1, -1):
+        grp = groups[idx]
+        if grp == 0:
+            continue
+        chunk = _en_three_digits(grp)
+        scale = _EN_SCALES[idx] if idx < len(_EN_SCALES) else ""
+        parts.append(f"{chunk} {scale}".strip())
+    return " ".join(parts)
+
+
+def en_number_to_words(raw: str) -> str:
+    """Convert an Arabic numeric string into pure English words."""
+    text = raw.strip()
+    negative = text.startswith("-")
+    if negative:
+        text = text[1:]
+
+    if _EN_THOUSANDS_RE.fullmatch(text):
+        text = text.replace(",", "")
+    elif _VN_THOUSANDS_RE.fullmatch(text):
+        text = text.replace(".", "").replace(",", ".")
+    else:
+        text = text.replace(",", ".")
+
+    if "." in text:
+        int_str, frac_str = text.split(".", 1)
+        int_words = en_integer_to_words(int(int_str)) if int_str else "zero"
+        frac_words = " ".join(_EN_ONES[int(ch)] for ch in frac_str if ch.isdigit())
+        spoken = f"{int_words} point {frac_words}".strip()
+    else:
+        spoken = en_integer_to_words(int(text))
+    return f"minus {spoken}" if negative else spoken
+
+
+def validate_vn_tts_spoken(text: str, context: str) -> None:
+    """Ensure Vietnamese TTS text has 0% Arabic digits, 0% forbidden symbols, and 0% raw unit abbreviations."""
+    if VN_SPOKEN_DIGIT_RE.search(text):
+        raise ValueError(
+            f"Strict VN TTS Guard violation: Arabic digit remaining in {context}: '{text}'"
+        )
+    sym = VN_SPOKEN_FORBIDDEN_SYMBOL_RE.search(text)
+    if sym:
+        raise ValueError(
+            f"Strict VN TTS Guard violation: forbidden symbol '{sym.group(0)}' remaining in {context}: '{text}'"
+        )
+    abbr = SPOKEN_UNIT_ABBREV_RE.search(text)
+    if abbr:
+        raise ValueError(
+            f"Strict VN TTS Guard violation: raw unit abbreviation '{abbr.group(0)}' remaining in {context}: '{text}'"
+        )
+
+
+def validate_tts_spoken(text: str, lang: str, context: str) -> None:
+    """Validate pure-word spoken narration for both Vietnamese and English TTS."""
+    if lang == "vi":
+        validate_vn_tts_spoken(text, context)
+        return
+    cleaned = _EN_DIMENSION_RE.sub(" ", text)
+    if VN_SPOKEN_DIGIT_RE.search(cleaned):
+        raise ValueError(
+            f"Strict EN TTS Guard violation: Arabic digit remaining in {context}: '{text}'"
+        )
+    sym = VN_SPOKEN_FORBIDDEN_SYMBOL_RE.search(cleaned)
+    if sym:
+        raise ValueError(
+            f"Strict EN TTS Guard violation: forbidden symbol '{sym.group(0)}' remaining in {context}: '{text}'"
+        )
+    abbr = SPOKEN_UNIT_ABBREV_RE.search(cleaned)
+    if abbr:
+        raise ValueError(
+            f"Strict EN TTS Guard violation: raw unit abbreviation '{abbr.group(0)}' remaining in {context}: '{text}'"
+        )
+
+
+def _compile_display_pattern(candidate: str) -> re.Pattern[str]:
+    parts = [re.escape(tok) for tok in candidate.strip().split()]
+    body = r"\s+".join(parts)
+    prefix = r"(?<!\w)" if re.match(r"\w", candidate[0]) else ""
+    suffix = r"(?!\w)" if re.match(r"\w", candidate[-1]) else ""
+    return re.compile(prefix + body + suffix)
+
+
+def _display_candidates(display_str: str, lang: str) -> list[str]:
+    base = display_str.strip()
+    candidates = [base]
+    if "°" in base:
+        deg_word = " độ " if lang == "vi" else " degrees "
+        deg_variant = re.sub(r"\s*°\s*", deg_word, base).strip()
+        if deg_variant not in candidates:
+            candidates.append(deg_variant)
+    if "%" in base:
+        pct_word = " phần trăm" if lang == "vi" else " percent"
+        pct_variant = re.sub(r"\s*%\s*", pct_word, base).strip()
+        if pct_variant not in candidates:
+            candidates.append(pct_variant)
+    if lang == "vi" and re.search(r"\d,\d", base):
+        dot_variant = re.sub(r"(\d),(\d)", r"\1.\2", base)
+        if dot_variant not in candidates:
+            candidates.append(dot_variant)
+    if re.search(r"[1-9]\d{0,2}[.,]\d{3}", base):
+        ungrouped = re.sub(r"([1-9]\d{0,2})[.,](\d{3})", r"\1\2", base)
+        if ungrouped not in candidates:
+            candidates.append(ungrouped)
+    return candidates
+
+
+_NUM_EXPR = r"\d{1,3}(?:[.,]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?"
+
+
+def _normalize_vi_unmapped(text: str) -> str:
+    """Normalize remaining numeric/unit/symbol tokens into pure Vietnamese words."""
+    out = re.sub(r"\b2[.,]5[Dd]\b", "hai phảy năm đê", text)
+    out = re.sub(r"\b2[Dd]\b", "hai đê", out)
+    out = re.sub(r"\b3[Dd]\b", "ba đê", out)
+    out = re.sub(r"\bB2B\b", "bê hai bê", out)
+    out = re.sub(r"\bB2C\b", "bê hai xê", out)
+    out = re.sub(r"\b4K\b", "bốn ka", out)
+    out = re.sub(r"\bUSD\b", "đô la Mỹ", out)
+
+    out = re.sub(
+        rf"(?<!\w)({_NUM_EXPR})\s*°\s*([A-Za-zÀ-ỹ]+)",
+        lambda m: f"{vi_number_to_words(m.group(1))} độ {m.group(2)}",
+        out,
+    )
+    out = re.sub(
+        rf"(?<!\w)({_NUM_EXPR})\s*°",
+        lambda m: f"{vi_number_to_words(m.group(1))} độ",
+        out,
+    )
+    out = re.sub(
+        rf"(?<!\w)({_NUM_EXPR})\s*%",
+        lambda m: f"{vi_number_to_words(m.group(1))} phần trăm",
+        out,
+    )
+    out = re.sub(
+        rf"\$\s*({_NUM_EXPR})(?!\w)",
+        lambda m: f"{vi_number_to_words(m.group(1))} đô la",
+        out,
+    )
+    out = re.sub(
+        rf"(?<!\w)({_NUM_EXPR})\s*\$",
+        lambda m: f"{vi_number_to_words(m.group(1))} đô la",
+        out,
+    )
+    out = re.sub(
+        rf"(?<!\w)({_NUM_EXPR})\s*(km/h|m/s|km|mm|cm|ms|kg|ft|psi|kPa|kpa|lbs|lb|m|h|s)(?!\w)",
+        lambda m: f"{vi_number_to_words(m.group(1))} {_VI_UNIT_SPOKEN[m.group(2)]}",
+        out,
+    )
+    out = re.sub(
+        rf"(?:(?<=^)|(?<=[\s(\[«\"']))-({_NUM_EXPR})(?!\w)",
+        lambda m: f"âm {vi_number_to_words(m.group(1))}",
+        out,
+    )
+    out = re.sub(
+        rf"(?<!\w)({_NUM_EXPR})(?!\w)",
+        lambda m: vi_number_to_words(m.group(1)),
+        out,
+    )
+    out = out.replace("°", " độ ").replace("%", " phần trăm ").replace("$", " đô la ")
+    return out
+
+
+def _normalize_en_unmapped(text: str) -> str:
+    """Normalize remaining numeric/unit/symbol tokens into pure English words while preserving 2D/2.5D/3D."""
+    dim_tokens: dict[str, str] = {}
+
+    def _protect_dim(match: re.Match[str]) -> str:
+        tok = f"\x00DIM_{len(dim_tokens)}\x00"
+        dim_tokens[tok] = match.group(0)
+        return tok
+
+    out = _EN_DIMENSION_RE.sub(_protect_dim, text)
+    out = re.sub(
+        rf"(?<!\w)({_NUM_EXPR})-(hour|day|minute|second|meter|kilometer|foot|stage|station|act|way|year)\b",
+        lambda m: f"{en_number_to_words(m.group(1))}-{m.group(2)}",
+        out,
+        flags=re.IGNORECASE,
+    )
+    out = re.sub(
+        rf"(?<!\w)({_NUM_EXPR})\s*°\s*([A-Za-z]+)",
+        lambda m: f"{en_number_to_words(m.group(1))} degrees {m.group(2)}",
+        out,
+    )
+    out = re.sub(
+        rf"(?<!\w)({_NUM_EXPR})\s*°",
+        lambda m: f"{en_number_to_words(m.group(1))} degrees",
+        out,
+    )
+    out = re.sub(
+        rf"(?<!\w)({_NUM_EXPR})\s*%",
+        lambda m: f"{en_number_to_words(m.group(1))} percent",
+        out,
+    )
+    out = re.sub(
+        rf"\$\s*({_NUM_EXPR})(?!\w)",
+        lambda m: f"{en_number_to_words(m.group(1))} dollars",
+        out,
+    )
+    out = re.sub(
+        rf"(?<!\w)({_NUM_EXPR})\s*(km/h|m/s|km|mm|cm|ms|kg|ft|psi|kPa|kpa|lbs|lb|m|h|s)(?!\w)",
+        lambda m: f"{en_number_to_words(m.group(1))} {_EN_UNIT_SPOKEN[m.group(2)]}",
+        out,
+    )
+    out = re.sub(
+        rf"(?<!\w)({_NUM_EXPR})(?!\w)",
+        lambda m: en_number_to_words(m.group(1)),
+        out,
+    )
+    out = out.replace("°", " degrees ").replace("%", " percent ").replace("$", " dollars ")
+    for tok, orig in dim_tokens.items():
+        out = out.replace(tok, orig)
+    return out
+
+
+def normalize_narration_for_tts(
+    text: str,
+    spec: dict[str, Any],
+    act: dict[str, Any] | None,
+    lang: str,
+) -> str:
+    """Deterministically map metrics_ssot display expressions to spoken forms and normalize for TTS."""
+    metrics = spec.get("metrics_ssot") or {}
+    act_refs = set((act or {}).get("metric_refs") or [])
+
+    ordered_keys = [k for k in metrics if k in act_refs] + [
+        k for k in metrics if k not in act_refs
+    ]
+    replacements: list[tuple[int, str, str]] = []
+    for key in ordered_keys:
+        entry = metrics.get(key)
+        if not isinstance(entry, dict):
+            continue
+        display_str = str((entry.get("display") or {}).get(lang, "")).strip()
+        spoken_str = str((entry.get("spoken") or {}).get(lang, "")).strip()
+        if not display_str or not spoken_str:
+            continue
+        tier = 0 if key in act_refs else 1
+        for cand in _display_candidates(display_str, lang):
+            replacements.append((tier, cand, spoken_str))
+
+    replacements.sort(key=lambda item: (item[0], -len(item[1])))
+
+    placeholders: dict[str, str] = {}
+    working = text
+    for idx, (_tier, cand, spoken_str) in enumerate(replacements):
+        pattern = _compile_display_pattern(cand)
+        if pattern.search(working):
+            token = f"\x00SSOT_{idx}\x00"
+            placeholders[token] = spoken_str
+            working = pattern.sub(token, working)
+
+    if lang == "vi":
+        working = _normalize_vi_unmapped(working)
+    elif lang == "en":
+        working = _normalize_en_unmapped(working)
+
+    for token, spoken_str in placeholders.items():
+        working = working.replace(token, spoken_str)
+
+    if lang == "vi" and (
+        VN_SPOKEN_DIGIT_RE.search(working)
+        or VN_SPOKEN_FORBIDDEN_SYMBOL_RE.search(working)
+    ):
+        working = _normalize_vi_unmapped(working)
+    elif lang == "en" and (
+        VN_SPOKEN_DIGIT_RE.search(_EN_DIMENSION_RE.sub(" ", working))
+        or VN_SPOKEN_FORBIDDEN_SYMBOL_RE.search(working)
+    ):
+        working = _normalize_en_unmapped(working)
+
+    working = re.sub(r"\s{2,}", " ", working)
+    working = re.sub(r"\s+([,.;:?!])", r"\1", working).strip()
+
+    act_name = (act or {}).get("name", "unknown")
+    validate_tts_spoken(working, lang, f"{act_name}.narration")
+    return working
+
+
+def _format_ass_time(seconds: float) -> str:
+    total_cs = max(0, int(round(seconds * 100)))
+    cs = total_cs % 100
+    total_s = total_cs // 100
+    s = total_s % 60
+    total_m = total_s // 60
+    m = total_m % 60
+    h = total_m // 60
+    return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
+
+
+def validate_localized_text(text: str, lang: str, context: str) -> None:
+    if lang == "vi" and "~" in text:
+        raise ValueError(
+            f"Be Vietnam Pro compatibility error: '~' character found in Vietnamese text ({context})"
+        )
+
+
+def build_active_word_ass(
+    spec: dict[str, Any],
+    lang: str,
+    canvas_width: int = 1080,
+    canvas_height: int = 1920,
+) -> str:
+    """Generate ASS subtitle script with 65%-frame placement and Active-Word Highlight."""
+    font_family = (spec.get("render_config") or {}).get("font_family") or DEFAULT_FONT_FAMILY
+    # Vertical margin positioned near 65% canvas height from top (35% from bottom)
+    margin_v = int(round(canvas_height * 0.35))
+    font_size = 62 if canvas_width == 1080 else 54
+
+    lines = [
+        "[Script Info]",
+        f"Title: {spec.get('spec_id', 'explainer')}_{lang}",
+        "ScriptType: v4.00+",
+        f"PlayResX: {canvas_width}",
+        f"PlayResY: {canvas_height}",
+        "WrapStyle: 2",
+        "ScaledBorderAndShadow: yes",
+        "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+        "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+        "Alignment, MarginL, MarginR, MarginV, Encoding",
+        f"Style: ActiveWord,{font_family},{font_size},&H00FFFFFF,&H0000D4FF,&H000A1628,&H64000000,"
+        f"-1,0,0,0,100,100,0,0,1,4,1,2,48,48,{margin_v},1",
+        "",
+        "[Events]",
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    ]
+
+    for act in spec.get("acts") or []:
+        for cue in act.get("subtitles") or []:
+            text = str((cue.get("text") or {}).get(lang, "")).strip()
+            if not text:
+                continue
+            validate_localized_text(text, lang, f"{act.get('name')}.subtitles")
+            start = float(cue["start_sec"])
+            end = float(cue["end_sec"])
+            highlights = set((cue.get("highlight_words") or {}).get(lang, []) or [])
+            words = text.split()
+            word_cs = max(5, int(round(((end - start) * 100.0) / max(1, len(words)))))
+            styled_tokens = []
+            for word in words:
+                stripped = word.strip(",.?!:;\"'()[]")
+                if stripped in highlights or word in highlights:
+                    styled_tokens.append(
+                        f"{{\\k{word_cs}\\c&H001673F9&}}{word}{{\\c&H00FFFFFF&}}"
+                    )
+                else:
+                    styled_tokens.append(f"{{\\k{word_cs}}}{word}")
+            ass_text = " ".join(styled_tokens)
+            lines.append(
+                f"Dialogue: 0,{_format_ass_time(start)},{_format_ass_time(end)},ActiveWord,,0,0,0,,{ass_text}"
+            )
+
+    return "\n".join(lines) + "\n"
+
+
+def canonical_final_video_name(lang: str) -> str:
+    """Return canonical bilingual final export filename (FINAL_VN.mp4 or FINAL_EN.mp4)."""
+    if lang == "vi":
+        return "FINAL_VN.mp4"
+    if lang == "en":
+        return "FINAL_EN.mp4"
+    raise ValueError(f"Unsupported language '{lang}' (expected 'vi' or 'en')")
+
+
+def get_brand_profile(lang: str) -> dict[str, Any]:
+    """Return the locked Track 1 Geo Facts brand profile for EN or VN/vi."""
+    norm = lang.strip().lower()
+    if norm == "en":
+        return dict(BRAND_PROFILES["EN"])
+    if norm in ("vi", "vn"):
+        return dict(BRAND_PROFILES["VN"])
+    raise ValueError(f"Unsupported brand language '{lang}' (expected 'en' or 'vi'/'vn')")
+
+
+def validate_png_file(path: str | Path) -> tuple[int, int]:
+    """Verify file exists, is non-empty, has PNG magic header, and return IHDR (width, height)."""
+    png_path = Path(path)
+    if not png_path.exists() or not png_path.is_file():
+        raise ValueError(f"Watermark PNG file not found: {png_path}")
+    data = png_path.read_bytes()
+    if not data:
+        raise ValueError(f"Watermark PNG file is empty: {png_path}")
+    if len(data) < 24 or data[:8] != PNG_MAGIC:
+        raise ValueError(f"Invalid PNG magic header in watermark file: {png_path}")
+    ihdr_len = struct.unpack(">I", data[8:12])[0]
+    chunk_type = data[12:16]
+    if chunk_type != b"IHDR" or ihdr_len != 13:
+        raise ValueError(f"Invalid PNG IHDR chunk in watermark file: {png_path}")
+    width, height = struct.unpack(">II", data[16:24])
+    if width <= 0 or height <= 0:
+        raise ValueError(
+            f"Invalid PNG IHDR dimensions ({width}x{height}) in watermark file: {png_path}"
+        )
+    return int(width), int(height)
+
+
+def validate_watermark_placement(
+    x: int,
+    y: int,
+    display_width: int,
+    opacity: float,
+    src_w: int,
+    src_h: int,
+    frame_w: int = 1080,
+    frame_h: int = 1920,
+    position: str = DEFAULT_WATERMARK_POSITION,
+) -> dict[str, Any]:
+    """Fail-closed safe-zone validation for RGBA PNG watermark placement on 9:16 video."""
+    if position not in WATERMARK_POSITIONS:
+        raise ValueError(
+            f"Invalid watermark position '{position}'; expected one of {WATERMARK_POSITIONS}"
+        )
+    for name, val in (
+        ("x", x),
+        ("y", y),
+        ("display_width", display_width),
+        ("src_w", src_w),
+        ("src_h", src_h),
+        ("frame_w", frame_w),
+        ("frame_h", frame_h),
+    ):
+        if isinstance(val, bool) or not isinstance(val, int):
+            raise ValueError(f"Watermark parameter '{name}' must be an integer, got {val!r}")
+    if src_w <= 0 or src_h <= 0 or frame_w <= 0 or frame_h <= 0:
+        raise ValueError("Source and frame dimensions must be positive integers")
+
+    if isinstance(opacity, bool) or not isinstance(opacity, (int, float)):
+        raise ValueError(f"Watermark opacity must be numeric, got {opacity!r}")
+    op = float(opacity)
+    if not (WATERMARK_OPACITY_MIN <= op <= WATERMARK_OPACITY_MAX):
+        raise ValueError(
+            f"Watermark opacity {op:.2f} out of allowed range "
+            f"[{WATERMARK_OPACITY_MIN:.2f}, {WATERMARK_OPACITY_MAX:.2f}]"
+        )
+
+    if not (WATERMARK_WIDTH_MIN <= display_width <= WATERMARK_WIDTH_MAX):
+        raise ValueError(
+            f"Watermark display_width={display_width}px out of allowed range "
+            f"[{WATERMARK_WIDTH_MIN}, {WATERMARK_WIDTH_MAX}]"
+        )
+
+    scaled_h = max(1, int(round(display_width * (src_h / src_w))))
+    subtitle_zone_y = int(frame_h * WATERMARK_SUBTITLE_ZONE_RATIO)
+
+    if y < WATERMARK_MIN_Y:
+        raise ValueError(
+            f"Watermark y={y} violates top safe margin (must be >= {WATERMARK_MIN_Y})"
+        )
+    if y >= subtitle_zone_y or (y + scaled_h) >= subtitle_zone_y:
+        raise ValueError(
+            f"Watermark overlaps bottom Active-Word subtitle zone (>= {subtitle_zone_y}px): "
+            f"y={y}, scaled_h={scaled_h}, bottom={y + scaled_h}"
+        )
+
+    if position == "top-left":
+        resolved_x = x
+        if resolved_x < WATERMARK_MIN_X:
+            raise ValueError(
+                f"Watermark x={resolved_x} violates left safe margin (must be >= {WATERMARK_MIN_X})"
+            )
+        max_right = frame_w - WATERMARK_RIGHT_COLUMN_PX
+        if resolved_x + display_width > max_right:
+            raise ValueError(
+                f"Watermark overlaps right interaction column ({WATERMARK_RIGHT_COLUMN_PX}px): "
+                f"x+width={resolved_x + display_width} > {max_right}"
+            )
+    else:
+        # top-right: x represents inset from the right edge (e.g., 48 -> W - w - 48)
+        if x < WATERMARK_MIN_X:
+            raise ValueError(
+                f"Watermark top-right inset x={x} violates right safe margin (must be >= {WATERMARK_MIN_X})"
+            )
+        resolved_x = frame_w - display_width - x
+        if resolved_x < WATERMARK_MIN_X or (resolved_x + display_width) > (frame_w - WATERMARK_MIN_X):
+            raise ValueError(
+                f"Watermark top-right placement out of horizontal frame bounds: "
+                f"resolved_x={resolved_x}, width={display_width}, frame_w={frame_w}"
+            )
+
+    return {
+        "position": position,
+        "x": resolved_x,
+        "margin_x": x,
+        "y": y,
+        "display_width": display_width,
+        "scaled_height": scaled_h,
+        "opacity": round(op, 2),
+        "src_width": src_w,
+        "src_height": src_h,
+        "frame_width": frame_w,
+        "frame_height": frame_h,
+        "subtitle_zone_y": subtitle_zone_y,
+    }
+
+
+def build_watermark_filter_chain(
+    x: int = DEFAULT_WATERMARK_X,
+    y: int = DEFAULT_WATERMARK_Y,
+    display_width: int = DEFAULT_WATERMARK_WIDTH,
+    opacity: float = DEFAULT_WATERMARK_OPACITY,
+    *,
+    src_w: int = 377,
+    src_h: int = 100,
+    frame_w: int = 1080,
+    frame_h: int = 1920,
+    position: str = DEFAULT_WATERMARK_POSITION,
+    base_stream: str = "[0:v]",
+    watermark_stream: str = "[1:v]",
+    output_stream: str = "[vout]",
+) -> str:
+    """Validate placement and build FFmpeg filter_complex string for RGBA PNG watermark overlay."""
+    placement = validate_watermark_placement(
+        x=x,
+        y=y,
+        display_width=display_width,
+        opacity=opacity,
+        src_w=src_w,
+        src_h=src_h,
+        frame_w=frame_w,
+        frame_h=frame_h,
+        position=position,
+    )
+    resolved_x = placement["x"]
+    return (
+        f"{watermark_stream}format=rgba,scale={display_width}:-1:flags=lanczos,"
+        f"colorchannelmixer=aa={opacity:.2f}[wm];"
+        f"{base_stream}[wm]overlay={resolved_x}:{y}:format=auto{output_stream}"
+    )
+
+
+def apply_watermark_overlay(
+    input_video: str | Path,
+    watermark_png: str | Path,
+    output_video: str | Path,
+    *,
+    x: int = DEFAULT_WATERMARK_X,
+    y: int = DEFAULT_WATERMARK_Y,
+    display_width: int = DEFAULT_WATERMARK_WIDTH,
+    opacity: float = DEFAULT_WATERMARK_OPACITY,
+    position: str = DEFAULT_WATERMARK_POSITION,
+    frame_w: int = 1080,
+    frame_h: int = 1920,
+) -> dict[str, Any]:
+    """Validate RGBA PNG watermark and apply it onto input_video via ffmpeg."""
+    in_path = Path(input_video)
+    if not in_path.exists() or not in_path.is_file():
+        raise ValueError(f"Input video not found: {in_path}")
+    src_w, src_h = validate_png_file(watermark_png)
+    placement = validate_watermark_placement(
+        x=x,
+        y=y,
+        display_width=display_width,
+        opacity=opacity,
+        src_w=src_w,
+        src_h=src_h,
+        frame_w=frame_w,
+        frame_h=frame_h,
+        position=position,
+    )
+    filter_complex = build_watermark_filter_chain(
+        x=x,
+        y=y,
+        display_width=display_width,
+        opacity=opacity,
+        src_w=src_w,
+        src_h=src_h,
+        frame_w=frame_w,
+        frame_h=frame_h,
+        position=position,
+        base_stream="[0:v]",
+        watermark_stream="[1:v]",
+        output_stream="[vout]",
+    )
+    out_path = Path(output_video)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-i",
+        str(in_path),
+        "-i",
+        str(watermark_png),
+        "-filter_complex",
+        filter_complex,
+        "-map",
+        "[vout]",
+        "-map",
+        "0:a?",
+        "-c:v",
+        "libx264",
+        "-profile:v",
+        "high",
+        "-level:v",
+        "4.2",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "copy",
+        str(out_path),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(f"ffmpeg watermark overlay failed: {proc.stderr.strip()}")
+    return {
+        "ok": True,
+        "output_video": str(out_path),
+        "placement": placement,
+        "filter_complex": filter_complex,
+    }
+
+
+def build_post_plan(
+    spec: dict[str, Any],
+    anchors: dict[str, Any] | None,
+    lang: str,
+    clean_master_path: str | None = None,
+    tts_engine: str = "VieNeu-TTS v3 Turbo",
+    target_lufs: float = TARGET_LUFS,
+    output_video_name: str | None = None,
+    watermark_path: str | Path | None = None,
+    watermark_x: int = DEFAULT_WATERMARK_X,
+    watermark_y: int = DEFAULT_WATERMARK_Y,
+    watermark_width: int = DEFAULT_WATERMARK_WIDTH,
+    watermark_opacity: float = DEFAULT_WATERMARK_OPACITY,
+    watermark_position: str = DEFAULT_WATERMARK_POSITION,
+    require_watermark: bool = False,
+) -> dict[str, Any]:
+    if abs(float(target_lufs) - TARGET_LUFS) > 0.2:
+        raise ValueError(f"target_lufs must be {TARGET_LUFS}, got {target_lufs}")
+    if spec.get("storage_policy") != "0pct_vps_cloud_only":
+        raise ValueError("storage_policy must be 0pct_vps_cloud_only")
+
+    brand = get_brand_profile(lang)
+    spec_branding = spec.get("branding") if isinstance(spec.get("branding"), dict) else {}
+    channel_key = "channel_en" if lang == "en" else "channel_vn"
+    handle_key = "handle_en" if lang == "en" else "handle_vn"
+    resolved_channel = str(spec_branding.get(channel_key) or brand["channel"])
+    resolved_handle = str(spec_branding.get(handle_key) or brand["handle"])
+
+    aspect = spec.get("aspect_ratio", "9:16")
+    width, height = (1080, 1920) if aspect == "9:16" else (1920, 1080)
+    anchor_lookup = {}
+    if anchors:
+        for item in anchors.get("anchors") or []:
+            anchor_lookup[item["anchor_id"]] = item
+
+    narration_segments = []
+    hud_overlays = []
+    for act in spec.get("acts") or []:
+        narr = str((act.get("narration") or {}).get(lang, "")).strip()
+        validate_localized_text(narr, lang, f"{act.get('name')}.narration")
+        spoken_narr = normalize_narration_for_tts(narr, spec, act, lang)
+        narration_segments.append(
+            {
+                "act": act["name"],
+                "start_sec": act["start_sec"],
+                "end_sec": act["end_sec"],
+                "text": spoken_narr,
+                "display_text": narr,
+            }
+        )
+        for callout in act.get("hud_callouts") or []:
+            label = str((callout.get("label") or {}).get(lang, "")).strip()
+            validate_localized_text(label, lang, f"{act.get('name')}.hud_callouts")
+            anchor_ref = anchor_lookup.get(callout.get("anchor_id"))
+            hud_overlays.append(
+                {
+                    "id": callout["id"],
+                    "act": act["name"],
+                    "anchor_id": callout["anchor_id"],
+                    "anchor_resolved": anchor_ref is not None,
+                    "label": label,
+                    "color": callout["color"],
+                    "start_sec": act["start_sec"],
+                    "end_sec": act["end_sec"],
+                }
+            )
+
+    clean_master = clean_master_path or "clean_master_0pct_text.mp4"
+    output_video = output_video_name or canonical_final_video_name(lang)
+    loudnorm_filter = f"loudnorm=I={TARGET_LUFS}:TP=-1.5:LRA=7"
+
+    if require_watermark and not watermark_path:
+        raise ValueError(
+            f"--require-watermark enabled but no watermark PNG path provided for lang='{lang}'"
+        )
+
+    watermark_info: dict[str, Any] = {
+        "enabled": False,
+        "required": bool(require_watermark),
+        "path": None,
+        "filename": brand["watermark_filename"],
+        "placement": None,
+        "filter_complex": None,
+    }
+    if watermark_path:
+        src_w, src_h = validate_png_file(watermark_path)
+        placement = validate_watermark_placement(
+            x=watermark_x,
+            y=watermark_y,
+            display_width=watermark_width,
+            opacity=watermark_opacity,
+            src_w=src_w,
+            src_h=src_h,
+            frame_w=width,
+            frame_h=height,
+            position=watermark_position,
+        )
+        wm_filter = build_watermark_filter_chain(
+            x=watermark_x,
+            y=watermark_y,
+            display_width=watermark_width,
+            opacity=watermark_opacity,
+            src_w=src_w,
+            src_h=src_h,
+            frame_w=width,
+            frame_h=height,
+            position=watermark_position,
+            base_stream="[vsub]",
+            watermark_stream="[2:v]",
+            output_stream="[vout]",
+        )
+        watermark_info = {
+            "enabled": True,
+            "required": bool(require_watermark),
+            "path": str(watermark_path),
+            "filename": Path(watermark_path).name,
+            "placement": placement,
+            "filter_complex": wm_filter,
+        }
+        filter_complex = (
+            f"[0:v]ass=subtitles_{lang}.ass[vsub];"
+            f"{wm_filter};"
+            f"[1:a]{loudnorm_filter}[aout]"
+        )
+        ffmpeg_cmd = [
+            "ffmpeg",
+            "-y",
+            "-i",
+            clean_master,
+            "-i",
+            f"tts_{lang}.wav",
+            "-i",
+            str(watermark_path),
+            "-filter_complex",
+            filter_complex,
+            "-map",
+            "[vout]",
+            "-map",
+            "[aout]",
+            "-c:v",
+            "libx264",
+            "-profile:v",
+            "high",
+            "-level:v",
+            "4.2",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            output_video,
+        ]
+    else:
+        ffmpeg_cmd = [
+            "ffmpeg",
+            "-y",
+            "-i",
+            clean_master,
+            "-i",
+            f"tts_{lang}.wav",
+            "-filter_complex",
+            f"[0:v]ass=subtitles_{lang}.ass[vout];[1:a]{loudnorm_filter}[aout]",
+            "-map",
+            "[vout]",
+            "-map",
+            "[aout]",
+            "-c:v",
+            "libx264",
+            "-profile:v",
+            "high",
+            "-level:v",
+            "4.2",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            output_video,
+        ]
+
+    font_family = (spec.get("render_config") or {}).get("font_family", DEFAULT_FONT_FAMILY)
+    branding_info = {
+        "channel": resolved_channel,
+        "handle": resolved_handle,
+        "expected_watermark_filename": brand["watermark_filename"],
+        "font_family": font_family,
+        "palette": dict(BRAND_PALETTE),
+    }
+
+    return {
+        "schema_version": "1.0.0",
+        "spec_id": spec.get("spec_id"),
+        "lang": lang,
+        "clean_master_source": clean_master,
+        "clean_master_zero_text": True,
+        "clean_master_zero_watermark": True,
+        "output_video": output_video,
+        "tts_engine": tts_engine,
+        "font_family": font_family,
+        "branding": branding_info,
+        "watermark": watermark_info,
+        "audio_target_lufs": TARGET_LUFS,
+        "loudnorm_filter": loudnorm_filter,
+        "storage_policy": "0pct_vps_cloud_only",
+        "canvas": {"width": width, "height": height},
+        "narration_segments": narration_segments,
+        "hud_overlays": hud_overlays,
+        "ffmpeg_command": ffmpeg_cmd,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Tier-5 Post-Production HUD, Active-Word Subtitles, Watermark & -14.1 LUFS TTS"
+    )
+    parser.add_argument("--spec", required=True, type=Path)
+    parser.add_argument("--anchors", required=False, type=Path)
+    parser.add_argument("--lang", required=True, choices=("vi", "en"))
+    parser.add_argument("--out-dir", required=True, type=Path)
+    parser.add_argument("--clean-master", required=False, default=None)
+    parser.add_argument("--output-name", required=False, default=None)
+    parser.add_argument("--tts-engine", default="VieNeu-TTS v3 Turbo")
+    parser.add_argument("--target-lufs", type=float, default=TARGET_LUFS)
+    parser.add_argument("--watermark-en", required=False, type=Path, default=None)
+    parser.add_argument("--watermark-vn", required=False, type=Path, default=None)
+    parser.add_argument("--watermark-x", type=int, default=DEFAULT_WATERMARK_X)
+    parser.add_argument("--watermark-y", type=int, default=DEFAULT_WATERMARK_Y)
+    parser.add_argument("--watermark-width", type=int, default=DEFAULT_WATERMARK_WIDTH)
+    parser.add_argument("--watermark-opacity", type=float, default=DEFAULT_WATERMARK_OPACITY)
+    parser.add_argument(
+        "--watermark-position",
+        choices=WATERMARK_POSITIONS,
+        default=DEFAULT_WATERMARK_POSITION,
+    )
+    parser.add_argument("--require-watermark", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args(argv)
+
+    spec = json.loads(args.spec.read_text(encoding="utf-8"))
+    anchors = (
+        json.loads(args.anchors.read_text(encoding="utf-8"))
+        if args.anchors and args.anchors.exists()
+        else None
+    )
+
+    selected_watermark = args.watermark_en if args.lang == "en" else args.watermark_vn
+
+    plan = build_post_plan(
+        spec=spec,
+        anchors=anchors,
+        lang=args.lang,
+        clean_master_path=args.clean_master,
+        tts_engine=args.tts_engine,
+        target_lufs=args.target_lufs,
+        output_video_name=args.output_name,
+        watermark_path=selected_watermark,
+        watermark_x=args.watermark_x,
+        watermark_y=args.watermark_y,
+        watermark_width=args.watermark_width,
+        watermark_opacity=args.watermark_opacity,
+        watermark_position=args.watermark_position,
+        require_watermark=args.require_watermark,
+    )
+    ass_text = build_active_word_ass(
+        spec=spec,
+        lang=args.lang,
+        canvas_width=plan["canvas"]["width"],
+        canvas_height=plan["canvas"]["height"],
+    )
+
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    plan_path = args.out_dir / f"post_plan_{args.lang}.json"
+    ass_path = args.out_dir / f"subtitles_{args.lang}.ass"
+    plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
+    ass_path.write_text(ass_text, encoding="utf-8")
+
+    if not args.dry_run:
+        raise RuntimeError(
+            "Live media synthesis requires cloud TTS + ffmpeg runtime; pass --dry-run for plan/subtitle verification."
+        )
+
+    print(
+        json.dumps(
+            {
+                "ok": True,
+                "dry_run": args.dry_run,
+                "lang": args.lang,
+                "output_video": plan["output_video"],
+                "plan_path": str(plan_path),
+                "ass_path": str(ass_path),
+                "audio_target_lufs": plan["audio_target_lufs"],
+                "branding": plan["branding"],
+                "watermark": plan["watermark"],
+            },
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
