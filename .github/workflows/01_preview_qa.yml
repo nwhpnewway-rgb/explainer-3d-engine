@@ -3,13 +3,25 @@ name: 01 Preview QA (360p Contact Sheet)
 on:
   workflow_dispatch:
     inputs:
+      spec_filename:
+        description: Director JSON filename in DRIVE_WORK_SPECS_FOLDER_ID
+        required: false
+        default: poc_geo_diomede_21h.json
+        type: string
+      spec_file_id:
+        description: Optional exact Google Drive file ID override for the director spec
+        required: false
+        default: ""
+        type: string
       spec_id:
-        description: Spec identifier to preview
-        required: true
+        description: Spec identifier override (auto-derived from spec JSON in live mode)
+        required: false
+        default: poc_geo_diomede_21h
         type: string
       spec_path:
-        description: Path to director JSON specification
-        required: true
+        description: Optional local path to director JSON specification (used if already present)
+        required: false
+        default: ""
         type: string
       stage:
         description: Procedural stage preset
@@ -31,7 +43,7 @@ on:
           - MAP_LIGHT
           - STANDARD
       render_engine:
-        description: CPU or headless rendering engine (1-bounce Cycles, Workbench, or Three.js Headless)
+        description: CPU or headless rendering engine (Workbench or 1-bounce Cycles CPU Denoise)
         required: true
         default: BLENDER_WORKBENCH
         type: choice
@@ -72,7 +84,7 @@ on:
         default: 0pct_vps_cloud_only
         type: string
       dry_run:
-        description: Run manifest, projected-anchor, and 360p contact sheet dry-run without Blender binary
+        description: Run pure-Python dry-run contact sheet (false = live Drive fetch + Blender 4.2 LTS render)
         required: false
         default: true
         type: boolean
@@ -89,8 +101,9 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Enforce MAP_LIGHT engine, triangle budget, and cloud storage invariants
+      - name: Enforce MAP_LIGHT engine, triangle budget, input safety, and cloud storage invariants
         env:
+          INPUT_SPEC_ID: ${{ inputs.spec_id }}
           INPUT_ENGINE_MODE: ${{ inputs.engine_mode }}
           INPUT_ENGINE: ${{ inputs.render_engine }}
           INPUT_STAGE: ${{ inputs.stage }}
@@ -98,9 +111,13 @@ jobs:
           INPUT_FRAMES: ${{ inputs.contact_sheet_frames }}
           INPUT_RES: ${{ inputs.preview_resolution }}
           INPUT_STORAGE: ${{ inputs.storage_policy }}
+          SPEC_FILENAME: ${{ inputs.spec_filename }}
+          SPEC_FILE_ID: ${{ inputs.spec_file_id }}
+          SPEC_PATH: ${{ inputs.spec_path }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           python3 - <<'PY'
-          import os
+          import os, re
           mode = os.environ["INPUT_ENGINE_MODE"]
           engine = os.environ["INPUT_ENGINE"]
           stage = os.environ["INPUT_STAGE"]
@@ -108,6 +125,27 @@ jobs:
           frames = int(os.environ["INPUT_FRAMES"])
           res = os.environ["INPUT_RES"]
           storage = os.environ["INPUT_STORAGE"]
+          dry_run = os.environ.get("DRY_RUN", "true").strip().lower()
+          input_spec_id = os.environ.get("INPUT_SPEC_ID", "").strip()
+          spec_filename = os.environ.get("SPEC_FILENAME", "").strip()
+          spec_file_id = os.environ.get("SPEC_FILE_ID", "").strip()
+          spec_path = os.environ.get("SPEC_PATH", "").strip()
+
+          if not input_spec_id or ".." in input_spec_id or not re.fullmatch(r"^[A-Za-z0-9._-]+$", input_spec_id):
+              raise SystemExit(f"Unsafe spec_id: '{input_spec_id}'")
+          if spec_filename and (".." in spec_filename or not re.fullmatch(r"^[A-Za-z0-9._-]+$", spec_filename)):
+              raise SystemExit(f"Unsafe spec_filename: '{spec_filename}'")
+          if spec_file_id and not re.fullmatch(r"^[A-Za-z0-9_-]+$", spec_file_id):
+              raise SystemExit(f"Unsafe spec_file_id: '{spec_file_id}'")
+          if spec_path:
+              if (
+                  spec_path.startswith("/")
+                  or "\\" in spec_path
+                  or ".." in spec_path.split("/")
+                  or ".." in spec_path
+                  or not re.fullmatch(r"^[A-Za-z0-9._/-]+$", spec_path)
+              ):
+                  raise SystemExit(f"Unsafe relative spec_path: '{spec_path}'")
 
           allowed_map_light = {
               "BLENDER_WORKBENCH",
@@ -116,6 +154,11 @@ jobs:
           }
           if "eevee" in engine.lower():
               raise SystemExit(f"Forbidden engine on CPU: {engine}")
+          if dry_run != "true" and engine == "THREEJS_HEADLESS":
+              raise SystemExit(
+                  "THREEJS_HEADLESS is only supported in dry_run=true; "
+                  "live rendering requires BLENDER_WORKBENCH or BLENDER_CYCLES_CPU_DENOISE."
+              )
           if storage != "0pct_vps_cloud_only":
               raise SystemExit(f"Invalid storage policy: {storage}")
           if not (6 <= frames <= 9):
@@ -130,32 +173,136 @@ jobs:
               if not (1 <= max_tris <= 20000):
                   raise SystemExit(f"MAP_LIGHT max_triangles must be <= 20000, got {max_tris}")
           print(
-              f"Policy OK: mode={mode}, stage={stage}, engine={engine}, "
+              f"Policy OK: mode={mode}, stage={stage}, engine={engine}, dry_run={dry_run}, "
               f"max_triangles={max_tris}, contact_sheet={frames}x{res}, storage={storage}"
           )
           PY
 
-      - name: Build procedural preview manifest, anchors, and 6-9 frame 360p contact sheet
+      - name: Cache Blender 4.2 LTS runtime for live preview
+        if: ${{ !inputs.dry_run }}
+        id: cache-blender
+        uses: actions/cache@v4
+        with:
+          path: /tmp/blender-4.2.5-linux-x64
+          key: blender-4.2.5-linux-x64-v1
+
+      - name: Install live preview system dependencies (Blender 4.2 LTS, xvfb, ffmpeg, rclone)
+        if: ${{ !inputs.dry_run }}
         run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb ffmpeg rclone libgl1 libxi6 libxkbcommon0 libsm6 libxrender1 >/dev/null
+          if [ ! -x /tmp/blender-4.2.5-linux-x64/blender ]; then
+            curl -fsSL "https://download.blender.org/release/Blender4.2/blender-4.2.5-linux-x64.tar.xz" -o /tmp/blender.tar.xz
+            tar -xf /tmp/blender.tar.xz -C /tmp
+            rm -f /tmp/blender.tar.xz
+          fi
+          echo "BLENDER_BIN=/tmp/blender-4.2.5-linux-x64/blender" >> "${GITHUB_ENV}"
+          /tmp/blender-4.2.5-linux-x64/blender --version
+
+      - name: Fetch director spec from Drive (live mode)
+        if: ${{ !inputs.dry_run }}
+        env:
+          RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
+          RCLONE_REMOTE_NAME: ${{ vars.RCLONE_REMOTE_NAME || 'gdrive' }}
+          DRIVE_WORK_SPECS_FOLDER_ID: ${{ vars.DRIVE_WORK_SPECS_FOLDER_ID || secrets.DRIVE_WORK_SPECS_FOLDER_ID }}
+          SPEC_FILENAME: ${{ inputs.spec_filename }}
+          SPEC_FILE_ID: ${{ inputs.spec_file_id }}
+          SPEC_PATH: ${{ inputs.spec_path }}
+        run: |
+          set -euo pipefail
+          mkdir -p out/preview
+          if [ -n "${SPEC_PATH}" ] && [ -f "${SPEC_PATH}" ]; then
+            cp "${SPEC_PATH}" out/preview/director_spec.json
+          else
+            python3 cloud/drive_sync.py fetch-spec \
+              --filename "${SPEC_FILENAME}" \
+              --file-id "${SPEC_FILE_ID}" \
+              --out out/preview/director_spec.json
+          fi
+          python3 - <<'PY'
+          import json, os, re
+          spec = json.loads(open("out/preview/director_spec.json", encoding="utf-8").read())
+          sid = str(spec.get("spec_id") or "")
+          if (
+              not sid
+              or ".." in sid
+              or any(ch in sid for ch in ("\r", "\n"))
+              or not re.fullmatch(r"^[A-Za-z0-9._-]+$", sid)
+          ):
+              raise SystemExit(f"Unsafe RESOLVED_SPEC_ID in director_spec.json: {sid!r}")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as fh:
+              fh.write(f"RESOLVED_SPEC_ID={sid}\n")
+          print(f"Validated RESOLVED_SPEC_ID={sid}")
+          PY
+
+      - name: Render live headless Blender 360p contact sheet (6-9 keyframes)
+        if: ${{ !inputs.dry_run }}
+        env:
+          INPUT_ENGINE: ${{ inputs.render_engine }}
+          INPUT_MAX_TRIS: ${{ inputs.max_triangles }}
+          INPUT_FRAMES: ${{ inputs.contact_sheet_frames }}
+        run: |
+          set -euo pipefail
+          mkdir -p out/preview
+          if [ "${INPUT_ENGINE}" = "BLENDER_WORKBENCH" ]; then
+            LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a "${BLENDER_BIN}" -b --factory-startup \
+              -P stages/render_map_light_live.py -- \
+              --mode preview \
+              --spec out/preview/director_spec.json \
+              --engine "${INPUT_ENGINE}" \
+              --max-triangles "${INPUT_MAX_TRIS}" \
+              --max-bounces 1 \
+              --contact-sheet-frames "${INPUT_FRAMES}" \
+              --out-dir out/preview \
+              --out-manifest out/preview/stage_manifest.json \
+              --out-anchors out/preview/projected_anchors.json \
+              --out-contact-sheet out/preview/contact_sheet_360p.png \
+              --out-contact-sheet-manifest out/preview/contact_sheet_manifest.json
+          else
+            "${BLENDER_BIN}" -b --factory-startup \
+              -P stages/render_map_light_live.py -- \
+              --mode preview \
+              --spec out/preview/director_spec.json \
+              --engine "${INPUT_ENGINE}" \
+              --max-triangles "${INPUT_MAX_TRIS}" \
+              --max-bounces 1 \
+              --samples 12 \
+              --contact-sheet-frames "${INPUT_FRAMES}" \
+              --out-dir out/preview \
+              --out-manifest out/preview/stage_manifest.json \
+              --out-anchors out/preview/projected_anchors.json \
+              --out-contact-sheet out/preview/contact_sheet_360p.png \
+              --out-contact-sheet-manifest out/preview/contact_sheet_manifest.json
+          fi
+
+      - name: Build procedural preview manifest, anchors, and 6-9 frame 360p contact sheet (dry-run)
+        if: ${{ inputs.dry_run }}
+        env:
+          INPUT_STAGE: ${{ inputs.stage }}
+          INPUT_ENGINE_MODE: ${{ inputs.engine_mode }}
+          INPUT_ENGINE: ${{ inputs.render_engine }}
+          INPUT_MAX_TRIS: ${{ inputs.max_triangles }}
+          INPUT_SPEC_ID: ${{ inputs.spec_id }}
+          INPUT_FRAMES: ${{ inputs.contact_sheet_frames }}
+        run: |
+          set -euo pipefail
           mkdir -p out/preview
           python3 stages/build_stages.py \
             --dry-run \
-            --stage "${{ inputs.stage }}" \
-            --engine-mode "${{ inputs.engine_mode }}" \
-            --engine "${{ inputs.render_engine }}" \
-            --max-triangles "${{ inputs.max_triangles }}" \
+            --stage "${INPUT_STAGE}" \
+            --engine-mode "${INPUT_ENGINE_MODE}" \
+            --engine "${INPUT_ENGINE}" \
+            --max-triangles "${INPUT_MAX_TRIS}" \
             --max-bounces 1 \
-            --spec-id "${{ inputs.spec_id }}" \
-            --contact-sheet-frames "${{ inputs.contact_sheet_frames }}" \
+            --spec-id "${INPUT_SPEC_ID}" \
+            --contact-sheet-frames "${INPUT_FRAMES}" \
             --out-manifest out/preview/stage_manifest.json \
             --out-anchors out/preview/projected_anchors.json \
             --out-contact-sheet out/preview/contact_sheet_360p.png \
             --out-contact-sheet-manifest out/preview/contact_sheet_manifest.json
 
-      - name: Verify 360p contact sheet PNG and optional live preview render hook
-        env:
-          DRY_RUN: ${{ inputs.dry_run }}
-          SPEC_ID: ${{ inputs.spec_id }}
+      - name: Verify 360p contact sheet PNG and metadata
         run: |
           python3 - <<'PY'
           import json, pathlib
@@ -171,10 +318,15 @@ jobs:
           )
           PY
 
+      - name: Cleanup ephemeral rclone configs and temporary preview frames
+        if: always()
+        run: |
+          rm -rf "${RUNNER_TEMP:-/tmp}"/rclone_cfg_* out/preview/preview_frames
+
       - name: Upload lightweight 360p contact sheet preview artifact
         uses: actions/upload-artifact@v4
         with:
-          name: preview-contact-sheet-360p-${{ inputs.spec_id }}
+          name: preview-contact-sheet-360p-${{ env.RESOLVED_SPEC_ID || inputs.spec_id }}
           path: |
             out/preview/contact_sheet_360p.png
             out/preview/contact_sheet_manifest.json

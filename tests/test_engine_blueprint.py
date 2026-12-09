@@ -48,6 +48,9 @@ BINARY_EXTENSIONS = {
     ".glb",
     ".gltf",
     ".exr",
+    ".ttf",
+    ".otf",
+    ".pyc",
 }
 
 SECRET_PATTERNS = [
@@ -153,9 +156,9 @@ class TestEngineBlueprint(unittest.TestCase):
             self.assertNotIn("BLENDER_EEVEE_NEXT", raw)
             self.assertNotIn("BLENDER_EEVEE", raw)
 
-    def test_public_safety_no_secrets_emails_drive_urls_symlinks_or_binaries(self) -> None:
-        for root, dirs, files in os.walk(BLUEPRINT_ROOT):
-            dirs[:] = [d for d in dirs if d != "__pycache__"]
+    def _assert_directory_public_safe(self, scan_root: Path) -> None:
+        for root, dirs, files in os.walk(scan_root):
+            dirs[:] = [d for d in dirs if d not in ("__pycache__", ".git", ".pytest_cache")]
             root_path = Path(root)
             for name in files + dirs:
                 p = root_path / name
@@ -183,6 +186,28 @@ class TestEngineBlueprint(unittest.TestCase):
                     DRIVE_ID_TOKEN_RE.search(text),
                     f"Hardcoded Google Drive ID token forbidden in engine_blueprint: {p}",
                 )
+
+    def test_public_safety_no_secrets_emails_drive_urls_symlinks_or_binaries(self) -> None:
+        self._assert_directory_public_safe(BLUEPRINT_ROOT)
+
+    def test_public_safety_scan_skips_dotgit_and_rejects_root_binaries(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            (tmp_root / "README.md").write_text("# Clean standalone repo\n", encoding="utf-8")
+            git_dir = tmp_root / ".git"
+            git_dir.mkdir()
+            (git_dir / "index").write_bytes(b"\x96\xff\x00gitbinary")
+            pytest_cache = tmp_root / ".pytest_cache"
+            pytest_cache.mkdir()
+            (pytest_cache / "cache.bin").write_bytes(b"\x96\xfe\x00cache")
+
+            # Must skip .git and .pytest_cache without UnicodeDecodeError
+            self._assert_directory_public_safe(tmp_root)
+
+            # A real binary extension outside .git must still fail
+            (tmp_root / "bad.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+            with self.assertRaises(AssertionError):
+                self._assert_directory_public_safe(tmp_root)
 
     def test_notebook_valid_json_and_cycles_cuda(self) -> None:
         nb_path = BLUEPRINT_ROOT / "notebooks" / "render_gpu_fallback.ipynb"

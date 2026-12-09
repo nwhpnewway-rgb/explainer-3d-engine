@@ -15,8 +15,19 @@ import re
 import struct
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
+
+_THIS_DIR = Path(__file__).resolve().parent
+if str(_THIS_DIR) not in sys.path:
+    sys.path.insert(0, str(_THIS_DIR))
+
+from tts_synth import (  # noqa: E402
+    DEFAULT_TTS_ENGINE,
+    assert_not_gtts,
+    synthesize_bilingual_track,
+)
 
 TARGET_LUFS = -14.1
 DEFAULT_FONT_FAMILY = "Be Vietnam Pro"
@@ -887,6 +898,396 @@ def apply_watermark_overlay(
     }
 
 
+def _escape_ffmpeg_filter_path(path: str | Path) -> str:
+    """Escape a filesystem path for FFmpeg libass filter arguments."""
+    raw = Path(path).resolve().as_posix()
+    return raw.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
+
+
+def measure_loudnorm_stats(
+    media_path: str | Path,
+    *,
+    target_lufs: float = TARGET_LUFS,
+    true_peak: float = -1.5,
+    lra: float = 7.0,
+) -> dict[str, Any]:
+    """Run FFmpeg Pass-1 loudnorm analysis and parse measured_I / LRA / TP / thresh JSON."""
+    cmd = [
+        "ffmpeg",
+        "-hide_banner",
+        "-i",
+        str(media_path),
+        "-af",
+        f"loudnorm=I={target_lufs}:TP={true_peak}:LRA={lra}:print_format=json",
+        "-f",
+        "null",
+        "-",
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(f"FFmpeg loudnorm pass-1 analysis failed: {proc.stderr.strip()}")
+    stderr = proc.stderr or ""
+    matches = re.findall(r"\{\s*\"input_i\"[\s\S]*?\}", stderr)
+    if not matches:
+        raise RuntimeError(
+            f"Unable to parse loudnorm JSON stats from FFmpeg stderr for {media_path}"
+        )
+    stats = json.loads(matches[-1])
+    return stats
+
+
+def build_two_pass_loudnorm_filter(
+    stats: dict[str, Any],
+    *,
+    target_lufs: float = TARGET_LUFS,
+    true_peak: float = -1.5,
+    lra: float = 7.0,
+) -> str:
+    """Construct exact FFmpeg Pass-2 linear loudnorm filter from Pass-1 measurements."""
+    input_i = str(stats.get("input_i", "-inf")).strip().lower()
+    if input_i in ("-inf", "inf", "nan", ""):
+        return f"loudnorm=I={target_lufs}:TP={true_peak}:LRA={lra},aresample=48000"
+    return (
+        f"loudnorm=I={target_lufs}:TP={true_peak}:LRA={lra}:"
+        f"measured_I={stats['input_i']}:"
+        f"measured_LRA={stats['input_lra']}:"
+        f"measured_TP={stats['input_tp']}:"
+        f"measured_thresh={stats['input_thresh']}:"
+        f"offset={stats['target_offset']}:"
+        f"linear=true:print_format=summary,aresample=48000"
+    )
+
+
+def verify_rendered_video(
+    video_path: str | Path,
+    *,
+    expected_width: int = 1080,
+    expected_height: int = 1920,
+    target_lufs: float = TARGET_LUFS,
+) -> dict[str, Any]:
+    """Verify final MP4 stream geometry, codec, duration, audio presence, and measured LUFS."""
+    vpath = Path(video_path)
+    if not vpath.is_file() or vpath.stat().st_size <= 0:
+        raise RuntimeError(f"Rendered final video missing or empty: {vpath}")
+    probe_proc = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_streams",
+            "-show_format",
+            "-of",
+            "json",
+            str(vpath),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if probe_proc.returncode != 0:
+        raise RuntimeError(f"ffprobe verification failed on {vpath}: {probe_proc.stderr.strip()}")
+    data = json.loads(probe_proc.stdout)
+    streams = data.get("streams") or []
+    vstreams = [s for s in streams if s.get("codec_type") == "video"]
+    astreams = [s for s in streams if s.get("codec_type") == "audio"]
+    if not vstreams:
+        raise RuntimeError(f"No video stream in final video: {vpath}")
+    if not astreams:
+        raise RuntimeError(f"No audio stream in final video: {vpath}")
+    v0 = vstreams[0]
+    a0 = astreams[0]
+    fmt = data.get("format") or {}
+    width = int(v0.get("width", 0))
+    height = int(v0.get("height", 0))
+    pix_fmt = str(v0.get("pix_fmt", ""))
+    duration_sec = float(fmt.get("duration") or v0.get("duration") or 0.0)
+
+    if width != expected_width or height != expected_height:
+        raise RuntimeError(
+            f"Final video geometry mismatch: expected {expected_width}x{expected_height}, got {width}x{height}"
+        )
+    if pix_fmt != "yuv420p":
+        raise RuntimeError(f"Final video pix_fmt must be yuv420p, got '{pix_fmt}'")
+    if duration_sec <= 0.0:
+        raise RuntimeError(f"Final video duration must be > 0, got {duration_sec}")
+
+    loudness_stats = measure_loudnorm_stats(vpath, target_lufs=target_lufs)
+    measured_i_str = str(loudness_stats.get("input_i", "-inf"))
+    try:
+        measured_lufs: float | None = float(measured_i_str)
+    except ValueError:
+        measured_lufs = None
+
+    return {
+        "ok": True,
+        "path": str(vpath),
+        "bytes": vpath.stat().st_size,
+        "video": {
+            "codec_name": v0.get("codec_name"),
+            "pix_fmt": pix_fmt,
+            "width": width,
+            "height": height,
+            "r_frame_rate": v0.get("r_frame_rate"),
+        },
+        "audio": {
+            "codec_name": a0.get("codec_name"),
+            "sample_rate": a0.get("sample_rate"),
+            "channels": a0.get("channels"),
+        },
+        "duration_sec": round(duration_sec, 3),
+        "measured_lufs": measured_lufs,
+        "loudnorm_report": loudness_stats,
+    }
+
+
+def _mix_voice_and_bgm(
+    voice_wav: Path,
+    bgm_audio: Path,
+    out_mix_wav: Path,
+    bgm_volume: float = 0.12,
+) -> Path:
+    """Mix TTS voice track with ducked BGM/SFX audio before 2-pass -14.1 LUFS loudnorm."""
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-i",
+        str(voice_wav),
+        "-stream_loop",
+        "-1",
+        "-i",
+        str(bgm_audio),
+        "-filter_complex",
+        f"[1:a]volume={bgm_volume:.3f}[bgm];[0:a][bgm]amix=inputs=2:duration=first:dropout_transition=2[mix]",
+        "-map",
+        "[mix]",
+        "-ar",
+        "48000",
+        "-ac",
+        "2",
+        "-c:a",
+        "pcm_s16le",
+        str(out_mix_wav),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(f"FFmpeg voice+BGM mix failed: {proc.stderr.strip()}")
+    return out_mix_wav
+
+
+def probe_media_duration_sec(media_path: str | Path) -> float:
+    """Probe media container duration in seconds via ffprobe."""
+    mpath = Path(media_path)
+    if not mpath.is_file() or mpath.stat().st_size <= 0:
+        raise FileNotFoundError(f"Media file missing or empty: {mpath}")
+    proc = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+            str(mpath),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0 or not proc.stdout.strip():
+        raise RuntimeError(f"ffprobe duration probe failed on {mpath}: {proc.stderr.strip()}")
+    return float(proc.stdout.strip())
+
+
+def execute_live_post(
+    *,
+    spec: dict[str, Any],
+    plan: dict[str, Any],
+    lang: str,
+    out_dir: Path,
+    clean_master_path: Path,
+    tts_engine: str = DEFAULT_TTS_ENGINE,
+    voice: str | None = None,
+    external_wav: Path | None = None,
+    bgm_audio: Path | None = None,
+    bgm_volume: float = 0.12,
+    fonts_dir: Path | None = None,
+    output_video_path: Path | None = None,
+) -> dict[str, Any]:
+    """Execute live bilingual post-production: neural TTS + WordBoundary ASS + Safe-Zone WM + 2-pass -14.1 LUFS."""
+    assert_not_gtts(tts_engine, context="execute_live_post.tts_engine")
+    if not clean_master_path.is_file() or clean_master_path.stat().st_size <= 0:
+        raise FileNotFoundError(f"Clean Master MP4 not found or empty: {clean_master_path}")
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    canvas_w = int(plan["canvas"]["width"])
+    canvas_h = int(plan["canvas"]["height"])
+
+    # 1. Synthesize bilingual neural TTS (or consume external WAV) & synchronized Active-Word ASS
+    tts_result = synthesize_bilingual_track(
+        spec,
+        lang=lang,
+        out_dir=out_dir,
+        engine=tts_engine,
+        voice=voice,
+        external_wav=external_wav,
+        narration_segments=plan["narration_segments"],
+        canvas_width=canvas_w,
+        canvas_height=canvas_h,
+    )
+    voice_wav = Path(tts_result["wav_path"])
+    ass_path = Path(tts_result["ass_path"])
+
+    # Ensure Clean Master video is never shorter than neural TTS narration (prevent mid-sentence clipping)
+    video_dur_sec = probe_media_duration_sec(clean_master_path)
+    audio_dur_sec = float(tts_result["duration_ms"]) / 1000.0
+    video_padded_sec = 0.0
+    video_prefix = ""
+    if audio_dur_sec > video_dur_sec:
+        video_padded_sec = round((audio_dur_sec - video_dur_sec) + 0.35, 3)
+        video_prefix = f"tpad=stop_mode=clone:stop_duration={video_padded_sec:.3f},"
+
+    # 2. Optional voice + BGM/SFX mix, followed by Pass-1 loudnorm analysis
+    with tempfile.TemporaryDirectory(prefix=f"post_mix_{lang}_") as tmp:
+        mix_wav = voice_wav
+        if bgm_audio is not None:
+            if not bgm_audio.is_file():
+                raise FileNotFoundError(f"BGM/SFX audio file not found: {bgm_audio}")
+            mix_wav = _mix_voice_and_bgm(
+                voice_wav, bgm_audio, Path(tmp) / f"mix_{lang}.wav", bgm_volume=bgm_volume
+            )
+
+        pass1_stats = measure_loudnorm_stats(mix_wav, target_lufs=TARGET_LUFS)
+        two_pass_loudnorm = build_two_pass_loudnorm_filter(pass1_stats, target_lufs=TARGET_LUFS)
+
+        # 3. Build FFmpeg filtergraph (optional tpad + Active-Word ASS + optional Safe-Zone RGBA PNG watermark + 2-pass loudnorm)
+        escaped_ass = _escape_ffmpeg_filter_path(ass_path)
+        ass_filter = f"ass=filename='{escaped_ass}'"
+        if fonts_dir is not None and Path(fonts_dir).is_dir():
+            escaped_fonts = _escape_ffmpeg_filter_path(fonts_dir)
+            ass_filter = f"ass=filename='{escaped_ass}':fontsdir='{escaped_fonts}'"
+
+        wm_info = plan.get("watermark") or {}
+        final_out = output_video_path or (out_dir / plan["output_video"])
+        final_out.parent.mkdir(parents=True, exist_ok=True)
+
+        if wm_info.get("enabled"):
+            wm_path = Path(str(wm_info["path"]))
+            src_w, src_h = validate_png_file(wm_path)
+            placement = wm_info["placement"]
+            wm_chain = build_watermark_filter_chain(
+                x=int(placement["margin_x"]),
+                y=int(placement["y"]),
+                display_width=int(placement["display_width"]),
+                opacity=float(placement["opacity"]),
+                src_w=src_w,
+                src_h=src_h,
+                frame_w=canvas_w,
+                frame_h=canvas_h,
+                position=str(placement["position"]),
+                base_stream="[vsub]",
+                watermark_stream="[2:v]",
+                output_stream="[vout]",
+            )
+            filter_complex = (
+                f"[0:v]{video_prefix}{ass_filter}[vsub];"
+                f"{wm_chain};"
+                f"[1:a]{two_pass_loudnorm}[aout]"
+            )
+            cmd = [
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(clean_master_path),
+                "-i",
+                str(mix_wav),
+                "-i",
+                str(wm_path),
+                "-filter_complex",
+                filter_complex,
+                "-map",
+                "[vout]",
+                "-map",
+                "[aout]",
+                "-c:v",
+                "libx264",
+                "-profile:v",
+                "high",
+                "-level:v",
+                "4.2",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-movflags",
+                "+faststart",
+                "-shortest",
+                str(final_out),
+            ]
+        else:
+            filter_complex = (
+                f"[0:v]{video_prefix}{ass_filter}[vout];"
+                f"[1:a]{two_pass_loudnorm}[aout]"
+            )
+            cmd = [
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(clean_master_path),
+                "-i",
+                str(mix_wav),
+                "-filter_complex",
+                filter_complex,
+                "-map",
+                "[vout]",
+                "-map",
+                "[aout]",
+                "-c:v",
+                "libx264",
+                "-profile:v",
+                "high",
+                "-level:v",
+                "4.2",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-movflags",
+                "+faststart",
+                "-shortest",
+                str(final_out),
+            ]
+
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            raise RuntimeError(f"Live FFmpeg post-production failed: {proc.stderr.strip()}")
+
+    verification = verify_rendered_video(
+        final_out,
+        expected_width=canvas_w,
+        expected_height=canvas_h,
+        target_lufs=TARGET_LUFS,
+    )
+    verify_path = out_dir / f"post_verification_{lang}.json"
+    verify_payload = {
+        "schema_version": "1.0.0",
+        "spec_id": spec.get("spec_id"),
+        "lang": lang,
+        "output_video": str(final_out),
+        "video_padded_sec": video_padded_sec,
+        "tts": tts_result,
+        "loudnorm_pass1": pass1_stats,
+        "loudnorm_pass2_filter": two_pass_loudnorm,
+        "verification": verification,
+    }
+    verify_path.write_text(json.dumps(verify_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return verify_payload
+
+
 def build_post_plan(
     spec: dict[str, Any],
     anchors: dict[str, Any] | None,
@@ -903,6 +1304,7 @@ def build_post_plan(
     watermark_position: str = DEFAULT_WATERMARK_POSITION,
     require_watermark: bool = False,
 ) -> dict[str, Any]:
+    assert_not_gtts(tts_engine, context="build_post_plan.tts_engine")
     if abs(float(target_lufs) - TARGET_LUFS) > 0.2:
         raise ValueError(f"target_lufs must be {TARGET_LUFS}, got {target_lufs}")
     if spec.get("storage_policy") != "0pct_vps_cloud_only":
@@ -1110,7 +1512,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out-dir", required=True, type=Path)
     parser.add_argument("--clean-master", required=False, default=None)
     parser.add_argument("--output-name", required=False, default=None)
-    parser.add_argument("--tts-engine", default="VieNeu-TTS v3 Turbo")
+    parser.add_argument("--tts-engine", default="edge-tts")
+    parser.add_argument("--voice", required=False, default=None)
+    parser.add_argument("--external-wav", required=False, type=Path, default=None)
+    parser.add_argument("--bgm-audio", required=False, type=Path, default=None)
+    parser.add_argument("--bgm-volume", type=float, default=0.12)
+    parser.add_argument("--fonts-dir", required=False, type=Path, default=None)
     parser.add_argument("--target-lufs", type=float, default=TARGET_LUFS)
     parser.add_argument("--watermark-en", required=False, type=Path, default=None)
     parser.add_argument("--watermark-vn", required=False, type=Path, default=None)
@@ -1127,6 +1534,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
 
+    assert_not_gtts(args.tts_engine, context="--tts-engine")
     spec = json.loads(args.spec.read_text(encoding="utf-8"))
     anchors = (
         json.loads(args.anchors.read_text(encoding="utf-8"))
@@ -1165,27 +1573,40 @@ def main(argv: list[str] | None = None) -> int:
     plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
     ass_path.write_text(ass_text, encoding="utf-8")
 
+    live_report: dict[str, Any] | None = None
     if not args.dry_run:
-        raise RuntimeError(
-            "Live media synthesis requires cloud TTS + ffmpeg runtime; pass --dry-run for plan/subtitle verification."
+        if not args.clean_master:
+            raise ValueError(
+                "--clean-master is required when running live post-production (without --dry-run)."
+            )
+        live_report = execute_live_post(
+            spec=spec,
+            plan=plan,
+            lang=args.lang,
+            out_dir=args.out_dir,
+            clean_master_path=Path(args.clean_master),
+            tts_engine=args.tts_engine,
+            voice=args.voice,
+            external_wav=args.external_wav,
+            bgm_audio=args.bgm_audio,
+            bgm_volume=args.bgm_volume,
+            fonts_dir=args.fonts_dir,
         )
 
-    print(
-        json.dumps(
-            {
-                "ok": True,
-                "dry_run": args.dry_run,
-                "lang": args.lang,
-                "output_video": plan["output_video"],
-                "plan_path": str(plan_path),
-                "ass_path": str(ass_path),
-                "audio_target_lufs": plan["audio_target_lufs"],
-                "branding": plan["branding"],
-                "watermark": plan["watermark"],
-            },
-            ensure_ascii=False,
-        )
-    )
+    payload: dict[str, Any] = {
+        "ok": True,
+        "dry_run": args.dry_run,
+        "lang": args.lang,
+        "output_video": plan["output_video"],
+        "plan_path": str(plan_path),
+        "ass_path": str(ass_path),
+        "audio_target_lufs": plan["audio_target_lufs"],
+        "branding": plan["branding"],
+        "watermark": plan["watermark"],
+    }
+    if live_report is not None:
+        payload["live_post"] = live_report
+    print(json.dumps(payload, ensure_ascii=False))
     return 0
 
 

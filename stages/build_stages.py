@@ -18,7 +18,9 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import struct
+import subprocess
 import sys
 import zlib
 from pathlib import Path
@@ -648,6 +650,87 @@ def render_with_blender(manifest: dict[str, Any]) -> None:
     scene.render.fps = manifest["canvas"]["fps"]
 
 
+def launch_live_map_light_render(
+    *,
+    spec_path: Path,
+    manifest: dict[str, Any],
+    mode: str,
+    out_dir: Path,
+    blender_bin: str = "blender",
+    start_frame: int | None = None,
+    end_frame: int | None = None,
+    contact_sheet_frames: int = 9,
+    samples: int = 16,
+    out_manifest: Path | None = None,
+    out_anchors: Path | None = None,
+    out_contact_sheet: Path | None = None,
+    out_contact_sheet_manifest: Path | None = None,
+    out_video: Path | None = None,
+    runner=subprocess.run,
+) -> dict[str, Any]:
+    """Invoke render_map_light_live.py inside headless Blender 4.2 LTS."""
+    stages_dir = Path(__file__).resolve().parent
+    if str(stages_dir) not in sys.path:
+        sys.path.insert(0, str(stages_dir))
+    import render_map_light_live as live_mod
+
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    live_mod.validate_live_render_guardrails(
+        spec,
+        engine_override=manifest["engine"],
+        max_triangles_override=int(manifest["triangle_budget"]["max_triangles"]),
+        max_bounces_override=int(manifest.get("cycles_max_bounces", MAP_LIGHT_MAX_CYCLES_BOUNCES)),
+    )
+
+    chunk = manifest.get("chunk") or {}
+    sf = int(start_frame if start_frame is not None else chunk.get("frame_start", 0))
+    ef = int(end_frame if end_frame is not None else chunk.get("frame_end", 0))
+    script_args = [
+        "--mode",
+        mode,
+        "--spec",
+        str(spec_path),
+        "--engine",
+        manifest["engine"],
+        "--max-triangles",
+        str(manifest["triangle_budget"]["max_triangles"]),
+        "--max-bounces",
+        str(manifest.get("cycles_max_bounces", MAP_LIGHT_MAX_CYCLES_BOUNCES)),
+        "--samples",
+        str(samples),
+        "--out-dir",
+        str(out_dir),
+    ]
+    if mode == "preview":
+        script_args.extend(["--contact-sheet-frames", str(contact_sheet_frames)])
+    elif mode == "chunk":
+        script_args.extend(["--start-frame", str(sf), "--end-frame", str(ef)])
+    if out_manifest is not None:
+        script_args.extend(["--out-manifest", str(out_manifest)])
+    if out_anchors is not None:
+        script_args.extend(["--out-anchors", str(out_anchors)])
+    if out_contact_sheet is not None:
+        script_args.extend(["--out-contact-sheet", str(out_contact_sheet)])
+    if out_contact_sheet_manifest is not None:
+        script_args.extend(["--out-contact-sheet-manifest", str(out_contact_sheet_manifest)])
+    if out_video is not None:
+        script_args.extend(["--out-video", str(out_video)])
+
+    cmd, env = live_mod.build_blender_command(
+        blender_bin=blender_bin,
+        script_path=stages_dir / "render_map_light_live.py",
+        engine=manifest["engine"],
+        script_args=script_args,
+    )
+    proc = runner(cmd, env=env, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"Headless Blender MAP_LIGHT render failed (exit {proc.returncode}): "
+            f"{(proc.stderr or proc.stdout).strip()[-1000:]}"
+        )
+    return {"ok": True, "mode": mode, "command": cmd, "stdout": proc.stdout.strip()}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Build Pipeline #11 procedural 3D stage manifest or Blender scene"
@@ -672,6 +755,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fps", type=int, default=30, choices=(24, 30, 60))
     parser.add_argument("--duration", type=float, default=72.0)
     parser.add_argument("--spec-id", default="sample_stage_preview")
+    parser.add_argument("--spec", required=False, type=Path, default=None, help="Optional director JSON spec for live MAP_LIGHT render")
+    parser.add_argument("--live-mode", choices=("preview", "chunk"), default=None)
+    parser.add_argument("--start-frame", type=int, default=None)
+    parser.add_argument("--end-frame", type=int, default=None)
+    parser.add_argument("--samples", type=int, default=16)
+    parser.add_argument("--blender-bin", default=os.environ.get("BLENDER_BIN", "blender"))
+    parser.add_argument("--out-video", required=False, type=Path, default=None)
     parser.add_argument("--chunk-index", type=int, default=0)
     parser.add_argument("--chunk-total", type=int, default=1)
     parser.add_argument("--out-manifest", required=True, type=Path)
@@ -717,7 +807,7 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     contact_sheet_meta: dict[str, Any] | None = None
-    if args.out_contact_sheet:
+    if args.out_contact_sheet and args.dry_run:
         contact_sheet_meta = generate_preview_contact_sheet(
             manifest=manifest,
             anchors=anchors,
@@ -727,7 +817,34 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     if not args.dry_run:
-        render_with_blender(manifest)
+        if args.spec is not None:
+            resolved_mode = args.live_mode or ("preview" if args.out_contact_sheet else "chunk")
+            launch_live_map_light_render(
+                spec_path=args.spec,
+                manifest=manifest,
+                mode=resolved_mode,
+                out_dir=args.out_manifest.parent,
+                blender_bin=args.blender_bin,
+                start_frame=args.start_frame,
+                end_frame=args.end_frame,
+                contact_sheet_frames=args.contact_sheet_frames,
+                samples=args.samples,
+                out_manifest=args.out_manifest,
+                out_anchors=args.out_anchors,
+                out_contact_sheet=args.out_contact_sheet,
+                out_contact_sheet_manifest=args.out_contact_sheet_manifest,
+                out_video=args.out_video,
+            )
+        else:
+            if args.out_contact_sheet:
+                contact_sheet_meta = generate_preview_contact_sheet(
+                    manifest=manifest,
+                    anchors=anchors,
+                    out_png=args.out_contact_sheet,
+                    out_manifest=args.out_contact_sheet_manifest,
+                    frame_count=args.contact_sheet_frames,
+                )
+            render_with_blender(manifest)
 
     print(
         json.dumps(

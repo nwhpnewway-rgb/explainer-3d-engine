@@ -3,13 +3,25 @@ name: 02 Render 3D Matrix (Clean Master)
 on:
   workflow_dispatch:
     inputs:
+      spec_filename:
+        description: Director JSON filename in DRIVE_WORK_SPECS_FOLDER_ID
+        required: false
+        default: poc_geo_diomede_21h.json
+        type: string
+      spec_file_id:
+        description: Optional exact Google Drive file ID override for the director spec
+        required: false
+        default: ""
+        type: string
       spec_id:
-        description: Spec identifier to render
-        required: true
+        description: Spec identifier override (auto-derived from spec JSON in live mode)
+        required: false
+        default: poc_geo_diomede_21h
         type: string
       spec_path:
-        description: Path to director JSON specification
-        required: true
+        description: Optional local path to director JSON specification
+        required: false
+        default: ""
         type: string
       stage:
         description: Procedural stage preset
@@ -31,13 +43,13 @@ on:
           - MAP_LIGHT
           - STANDARD
       render_engine:
-        description: CPU Cycles Denoise (1 bounce), Workbench, or Three.js Headless
+        description: Workbench or CPU Cycles Denoise (1 bounce)
         required: true
-        default: BLENDER_CYCLES_CPU_DENOISE
+        default: BLENDER_WORKBENCH
         type: choice
         options:
-          - BLENDER_CYCLES_CPU_DENOISE
           - BLENDER_WORKBENCH
+          - BLENDER_CYCLES_CPU_DENOISE
           - THREEJS_HEADLESS
       max_triangles:
         description: Maximum triangle budget (<=20000 enforced in MAP_LIGHT mode)
@@ -59,12 +71,21 @@ on:
         required: false
         default: "4"
         type: string
+      dry_run:
+        description: Dry-run chunk manifests only (false = live Blender 4.2 LTS render + Drive upload)
+        required: false
+        default: true
+        type: boolean
 
 jobs:
   plan-chunks:
     runs-on: ubuntu-latest
     outputs:
       matrix_json: ${{ steps.plan.outputs.matrix_json }}
+      resolved_spec_id: ${{ steps.plan.outputs.resolved_spec_id }}
+      canvas_width: ${{ steps.plan.outputs.canvas_width }}
+      canvas_height: ${{ steps.plan.outputs.canvas_height }}
+      fps: ${{ steps.plan.outputs.fps }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -74,22 +95,53 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Validate engine invariants and emit frame matrix
-        id: plan
+      - name: Validate engine invariants, cloud policy, and input safety
         env:
           INPUT_ENGINE_MODE: ${{ inputs.engine_mode }}
           INPUT_ENGINE: ${{ inputs.render_engine }}
+          INPUT_STAGE: ${{ inputs.stage }}
           INPUT_MAX_TRIS: ${{ inputs.max_triangles }}
           INPUT_STORAGE: ${{ inputs.storage_policy }}
           INPUT_CHUNKS: ${{ inputs.chunk_count }}
+          INPUT_SPEC_ID: ${{ inputs.spec_id }}
+          SPEC_FILENAME: ${{ inputs.spec_filename }}
+          SPEC_FILE_ID: ${{ inputs.spec_file_id }}
+          SPEC_PATH: ${{ inputs.spec_path }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           python3 - <<'PY'
-          import json, os
+          import os, re
+
           mode = os.environ["INPUT_ENGINE_MODE"]
           engine = os.environ["INPUT_ENGINE"]
+          stage = os.environ["INPUT_STAGE"]
           max_tris = int(os.environ["INPUT_MAX_TRIS"])
           storage = os.environ["INPUT_STORAGE"]
           chunks = int(os.environ["INPUT_CHUNKS"])
+          dry_run = os.environ.get("DRY_RUN", "true").strip().lower()
+          input_spec_id = os.environ.get("INPUT_SPEC_ID", "").strip()
+          spec_filename = os.environ.get("SPEC_FILENAME", "").strip()
+          spec_file_id = os.environ.get("SPEC_FILE_ID", "").strip()
+          spec_path = os.environ.get("SPEC_PATH", "").strip()
+
+          if not input_spec_id or ".." in input_spec_id or not re.fullmatch(r"^[A-Za-z0-9._-]+$", input_spec_id):
+              raise SystemExit(f"Unsafe spec_id: '{input_spec_id}'")
+          if spec_filename and (".." in spec_filename or not re.fullmatch(r"^[A-Za-z0-9._-]+$", spec_filename)):
+              raise SystemExit(f"Unsafe spec_filename: '{spec_filename}'")
+          if spec_file_id and not re.fullmatch(r"^[A-Za-z0-9_-]+$", spec_file_id):
+              raise SystemExit(f"Unsafe spec_file_id: '{spec_file_id}'")
+          if spec_path:
+              if (
+                  spec_path.startswith("/")
+                  or "\\" in spec_path
+                  or ".." in spec_path.split("/")
+                  or ".." in spec_path
+                  or not re.fullmatch(r"^[A-Za-z0-9._/-]+$", spec_path)
+              ):
+                  raise SystemExit(f"Unsafe relative spec_path: '{spec_path}'")
+          if chunks < 1 or chunks > 20:
+              raise SystemExit(f"chunk_count must be between 1 and 20, got {chunks}")
+
           allowed_map_light = {
               "BLENDER_WORKBENCH",
               "BLENDER_CYCLES_CPU_DENOISE",
@@ -97,17 +149,113 @@ jobs:
           }
           if "eevee" in engine.lower():
               raise SystemExit(f"Forbidden engine on CPU: {engine}")
+          if dry_run != "true" and engine == "THREEJS_HEADLESS":
+              raise SystemExit(
+                  "THREEJS_HEADLESS is only supported in dry_run=true; "
+                  "live rendering requires BLENDER_WORKBENCH or BLENDER_CYCLES_CPU_DENOISE."
+              )
           if storage != "0pct_vps_cloud_only":
               raise SystemExit(f"Invalid storage policy: {storage}")
           if mode == "MAP_LIGHT":
+              if stage != "map_to_3d_geo":
+                  raise SystemExit(f"MAP_LIGHT requires stage=map_to_3d_geo, got {stage}")
               if engine not in allowed_map_light:
                   raise SystemExit(f"MAP_LIGHT forbids engine '{engine}'")
               if not (1 <= max_tris <= 20000):
                   raise SystemExit(f"MAP_LIGHT max_triangles must be <= 20000, got {max_tris}")
-          matrix = {"chunk": list(range(chunks))}
+          print(
+              f"Matrix policy OK: mode={mode}, stage={stage}, engine={engine}, "
+              f"dry_run={dry_run}, max_triangles={max_tris}, chunks={chunks}"
+          )
+          PY
+
+      - name: Install rclone for live Drive spec fetch
+        if: ${{ !inputs.dry_run }}
+        run: |
+          if ! command -v rclone >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq rclone >/dev/null
+          fi
+
+      - name: Fetch director spec from Drive (live mode)
+        if: ${{ !inputs.dry_run }}
+        env:
+          RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
+          RCLONE_REMOTE_NAME: ${{ vars.RCLONE_REMOTE_NAME || 'gdrive' }}
+          DRIVE_WORK_SPECS_FOLDER_ID: ${{ vars.DRIVE_WORK_SPECS_FOLDER_ID || secrets.DRIVE_WORK_SPECS_FOLDER_ID }}
+          SPEC_FILENAME: ${{ inputs.spec_filename }}
+          SPEC_FILE_ID: ${{ inputs.spec_file_id }}
+          SPEC_PATH: ${{ inputs.spec_path }}
+        run: |
+          set -euo pipefail
+          mkdir -p out/plan
+          if [ -n "${SPEC_PATH}" ] && [ -f "${SPEC_PATH}" ]; then
+            cp "${SPEC_PATH}" out/plan/director_spec.json
+          else
+            python3 cloud/drive_sync.py fetch-spec \
+              --filename "${SPEC_FILENAME}" \
+              --file-id "${SPEC_FILE_ID}" \
+              --out out/plan/director_spec.json
+          fi
+
+      - name: Emit validated frame matrix and resolved spec metadata
+        id: plan
+        env:
+          INPUT_CHUNKS: ${{ inputs.chunk_count }}
+          INPUT_SPEC_ID: ${{ inputs.spec_id }}
+        run: |
+          python3 - <<'PY'
+          import json, math, os, pathlib, re
+
+          chunks = int(os.environ["INPUT_CHUNKS"])
+          spec_id = os.environ["INPUT_SPEC_ID"].strip()
+          width, height, fps, duration_sec = 1080, 1920, 30, 72.0
+          spec_file = pathlib.Path("out/plan/director_spec.json")
+          if spec_file.is_file():
+              spec = json.loads(spec_file.read_text(encoding="utf-8"))
+              spec_id = str(spec.get("spec_id") or spec_id)
+              aspect = str(spec.get("aspect_ratio", "9:16"))
+              width, height = (1080, 1920) if aspect == "9:16" else (1920, 1080)
+              rc = spec.get("render_config") or {}
+              fps = int(rc.get("fps") or 30)
+              duration_sec = float(spec.get("target_duration_sec") or 72.0)
+
+          if (
+              not spec_id
+              or ".." in spec_id
+              or any(ch in spec_id for ch in ("\r", "\n"))
+              or not re.fullmatch(r"^[A-Za-z0-9._-]+$", spec_id)
+          ):
+              raise SystemExit(f"Unsafe RESOLVED_SPEC_ID: {spec_id!r}")
+
+          total_frames = max(1, int(round(duration_sec * fps)))
+          per_chunk = max(1, math.ceil(total_frames / chunks))
+          include_list = []
+          for idx in range(chunks):
+              sf = idx * per_chunk
+              ef = min(total_frames - 1, sf + per_chunk - 1)
+              if sf <= ef:
+                  include_list.append({"chunk": idx, "start_frame": sf, "end_frame": ef})
+
+          matrix = {"include": include_list}
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               fh.write(f"matrix_json={json.dumps(matrix)}\n")
+              fh.write(f"resolved_spec_id={spec_id}\n")
+              fh.write(f"canvas_width={width}\n")
+              fh.write(f"canvas_height={height}\n")
+              fh.write(f"fps={fps}\n")
           PY
+
+      - name: Upload fetched director spec for matrix workers
+        if: ${{ !inputs.dry_run }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: director-spec-${{ steps.plan.outputs.resolved_spec_id }}
+          path: out/plan/director_spec.json
+          retention-days: 1
+
+      - name: Cleanup ephemeral rclone configs
+        if: always()
+        run: rm -rf "${RUNNER_TEMP:-/tmp}"/rclone_cfg_*
 
   render-chunk:
     needs: plan-chunks
@@ -124,49 +272,185 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Generate 0%-text stage chunk manifest & anchors
+      - name: Download director spec for live chunk render
+        if: ${{ !inputs.dry_run }}
+        uses: actions/download-artifact@v4
+        with:
+          name: director-spec-${{ needs.plan-chunks.outputs.resolved_spec_id }}
+          path: out/plan
+
+      - name: Cache Blender 4.2 LTS runtime
+        if: ${{ !inputs.dry_run }}
+        uses: actions/cache@v4
+        with:
+          path: /tmp/blender-4.2.5-linux-x64
+          key: blender-4.2.5-linux-x64-v1
+
+      - name: Install Blender 4.2 LTS, xvfb, and ffmpeg for live chunk render
+        if: ${{ !inputs.dry_run }}
         run: |
-          mkdir -p "out/chunk_${{ matrix.chunk }}"
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb ffmpeg libgl1 libxi6 libxkbcommon0 libsm6 libxrender1 >/dev/null
+          if [ ! -x /tmp/blender-4.2.5-linux-x64/blender ]; then
+            curl -fsSL "https://download.blender.org/release/Blender4.2/blender-4.2.5-linux-x64.tar.xz" -o /tmp/blender.tar.xz
+            tar -xf /tmp/blender.tar.xz -C /tmp
+            rm -f /tmp/blender.tar.xz
+          fi
+          echo "BLENDER_BIN=/tmp/blender-4.2.5-linux-x64/blender" >> "${GITHUB_ENV}"
+
+      - name: Render 0%-text Clean Master chunk via headless Blender 4.2 LTS (live mode)
+        if: ${{ !inputs.dry_run }}
+        env:
+          INPUT_ENGINE: ${{ inputs.render_engine }}
+          INPUT_MAX_TRIS: ${{ inputs.max_triangles }}
+          CHUNK_IDX: ${{ matrix.chunk }}
+          START_FRAME: ${{ matrix.start_frame }}
+          END_FRAME: ${{ matrix.end_frame }}
+        run: |
+          set -euo pipefail
+          CHUNK_TAG="$(printf '%02d' "${CHUNK_IDX}")"
+          OUT_DIR="out/chunk_${CHUNK_TAG}"
+          mkdir -p "${OUT_DIR}"
+          if [ "${INPUT_ENGINE}" = "BLENDER_WORKBENCH" ]; then
+            LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a "${BLENDER_BIN}" -b --factory-startup \
+              -P stages/render_map_light_live.py -- \
+              --mode chunk \
+              --spec out/plan/director_spec.json \
+              --engine "${INPUT_ENGINE}" \
+              --max-triangles "${INPUT_MAX_TRIS}" \
+              --max-bounces 1 \
+              --start-frame "${START_FRAME}" \
+              --end-frame "${END_FRAME}" \
+              --out-dir "${OUT_DIR}" \
+              --out-manifest "${OUT_DIR}/manifest.json" \
+              --out-anchors "${OUT_DIR}/anchors.json" \
+              --out-video "${OUT_DIR}/chunk_${CHUNK_TAG}.mp4"
+          else
+            "${BLENDER_BIN}" -b --factory-startup \
+              -P stages/render_map_light_live.py -- \
+              --mode chunk \
+              --spec out/plan/director_spec.json \
+              --engine "${INPUT_ENGINE}" \
+              --max-triangles "${INPUT_MAX_TRIS}" \
+              --max-bounces 1 \
+              --samples 16 \
+              --start-frame "${START_FRAME}" \
+              --end-frame "${END_FRAME}" \
+              --out-dir "${OUT_DIR}" \
+              --out-manifest "${OUT_DIR}/manifest.json" \
+              --out-anchors "${OUT_DIR}/anchors.json" \
+              --out-video "${OUT_DIR}/chunk_${CHUNK_TAG}.mp4"
+          fi
+
+      - name: Generate 0%-text stage chunk manifest & anchors (dry-run)
+        if: ${{ inputs.dry_run }}
+        env:
+          CHUNK_IDX: ${{ matrix.chunk }}
+          INPUT_STAGE: ${{ inputs.stage }}
+          INPUT_ENGINE_MODE: ${{ inputs.engine_mode }}
+          INPUT_ENGINE: ${{ inputs.render_engine }}
+          INPUT_MAX_TRIS: ${{ inputs.max_triangles }}
+          RESOLVED_SPEC_ID: ${{ needs.plan-chunks.outputs.resolved_spec_id }}
+          INPUT_CHUNKS: ${{ inputs.chunk_count }}
+        run: |
+          set -euo pipefail
+          CHUNK_TAG="$(printf '%02d' "${CHUNK_IDX}")"
+          mkdir -p "out/chunk_${CHUNK_TAG}"
           python3 stages/build_stages.py \
             --dry-run \
-            --stage "${{ inputs.stage }}" \
-            --engine-mode "${{ inputs.engine_mode }}" \
-            --engine "${{ inputs.render_engine }}" \
-            --max-triangles "${{ inputs.max_triangles }}" \
+            --stage "${INPUT_STAGE}" \
+            --engine-mode "${INPUT_ENGINE_MODE}" \
+            --engine "${INPUT_ENGINE}" \
+            --max-triangles "${INPUT_MAX_TRIS}" \
             --max-bounces 1 \
-            --spec-id "${{ inputs.spec_id }}" \
-            --chunk-index "${{ matrix.chunk }}" \
-            --chunk-total "${{ inputs.chunk_count }}" \
-            --out-manifest "out/chunk_${{ matrix.chunk }}/manifest.json" \
-            --out-anchors "out/chunk_${{ matrix.chunk }}/anchors.json"
+            --spec-id "${RESOLVED_SPEC_ID}" \
+            --chunk-index "${CHUNK_IDX}" \
+            --chunk-total "${INPUT_CHUNKS}" \
+            --out-manifest "out/chunk_${CHUNK_TAG}/manifest.json" \
+            --out-anchors "out/chunk_${CHUNK_TAG}/anchors.json"
 
       - name: Upload chunk artifact
         uses: actions/upload-artifact@v4
         with:
-          name: clean-chunk-${{ inputs.spec_id }}-${{ matrix.chunk }}
-          path: out/chunk_${{ matrix.chunk }}/
+          name: clean-chunk-${{ needs.plan-chunks.outputs.resolved_spec_id }}-${{ matrix.chunk }}
+          path: out/
           retention-days: 3
 
   stitch-clean-master:
-    needs: render-chunk
+    needs: [plan-chunks, render-chunk]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Download all rendered chunks
         uses: actions/download-artifact@v4
         with:
-          pattern: clean-chunk-${{ inputs.spec_id }}-*
+          pattern: clean-chunk-${{ needs.plan-chunks.outputs.resolved_spec_id }}-*
           path: chunks
 
-      - name: Stitch Clean Master metadata and upload to configured cloud target
+      - name: Install ffmpeg and rclone for live stitch and Drive upload
+        if: ${{ !inputs.dry_run }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg rclone >/dev/null
+
+      - name: Stitch Clean Master MP4 (0% text, 0% audio, 0% watermark) and upload to Drive
+        if: ${{ !inputs.dry_run }}
         env:
-          CLOUD_UPLOAD_WEBHOOK_URL: ${{ secrets.CLOUD_UPLOAD_WEBHOOK_URL }}
+          SPEC_ID: ${{ needs.plan-chunks.outputs.resolved_spec_id }}
+          CANVAS_WIDTH: ${{ needs.plan-chunks.outputs.canvas_width }}
+          CANVAS_HEIGHT: ${{ needs.plan-chunks.outputs.canvas_height }}
+          FPS: ${{ needs.plan-chunks.outputs.fps }}
+          RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
+          RCLONE_REMOTE_NAME: ${{ vars.RCLONE_REMOTE_NAME || 'gdrive' }}
+          DRIVE_RENDERS_CLEAN_FOLDER_ID: ${{ vars.DRIVE_RENDERS_CLEAN_FOLDER_ID || secrets.DRIVE_RENDERS_CLEAN_FOLDER_ID }}
+        run: |
+          set -euo pipefail
+          mkdir -p out/clean
+          CLEAN_MP4="out/clean/${SPEC_ID}_clean_master_0pct_text.mp4"
+          ANCHORS_JSON="out/clean/${SPEC_ID}_projected_anchors.json"
+
+          python3 stages/render_map_light_live.py \
+            --mode stitch \
+            --chunks-dir chunks \
+            --out-video "${CLEAN_MP4}" \
+            --out-anchors "${ANCHORS_JSON}" \
+            --expected-width "${CANVAS_WIDTH}" \
+            --expected-height "${CANVAS_HEIGHT}" \
+            --fps "${FPS}"
+
+          python3 cloud/drive_sync.py upload-file \
+            --folder-role clean \
+            --local "${CLEAN_MP4}"
+
+          python3 cloud/drive_sync.py upload-file \
+            --folder-role clean \
+            --local "${ANCHORS_JSON}"
+
+      - name: Verify Clean Master chunk manifests (dry-run)
+        if: ${{ inputs.dry_run }}
         run: |
           python3 - <<'PY'
-          import json, pathlib
+          import pathlib
           chunk_files = sorted(pathlib.Path("chunks").rglob("manifest.json"))
-          print(f"Stitched {len(chunk_files)} 0%-text Clean Master chunks cleanly.")
+          assert chunk_files, "No chunk manifests downloaded"
+          print(f"Verified {len(chunk_files)} 0%-text Clean Master chunk manifests (dry-run).")
           PY
-          echo "If CLOUD_UPLOAD_WEBHOOK_URL secret is configured at runtime, push Clean Master MP4 + projected_anchors.json directly to cloud object storage."
+
+      - name: Cleanup ephemeral rclone configs
+        if: always()
+        run: rm -rf "${RUNNER_TEMP:-/tmp}"/rclone_cfg_*
+
+      - name: Upload stitched Clean Master summary artifact
+        if: ${{ !inputs.dry_run }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: clean-master-anchors-${{ needs.plan-chunks.outputs.resolved_spec_id }}
+          path: out/clean/*_projected_anchors.json
+          retention-days: 3

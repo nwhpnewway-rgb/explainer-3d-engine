@@ -3,21 +3,43 @@ name: 03 Post-Production Bilingual HUD, Subtitles & TTS (EN + VN)
 on:
   workflow_dispatch:
     inputs:
+      spec_filename:
+        description: Director JSON filename in DRIVE_WORK_SPECS_FOLDER_ID
+        required: false
+        default: poc_geo_diomede_21h.json
+        type: string
+      spec_file_id:
+        description: Optional exact Google Drive file ID override for the director spec
+        required: false
+        default: ""
+        type: string
       spec_id:
-        description: Spec identifier for bilingual post-production
-        required: true
+        description: Spec identifier for bilingual post-production (auto-derived from spec JSON in live mode)
+        required: false
+        default: poc_geo_diomede_21h
         type: string
       spec_path:
-        description: Path to director JSON specification
-        required: true
+        description: Optional local path to director JSON specification
+        required: false
+        default: ""
+        type: string
+      clean_master_filename:
+        description: Optional Clean Master MP4 filename in DRIVE_RENDERS_CLEAN_FOLDER_ID (defaults to <spec_id>_clean_master_0pct_text.mp4)
+        required: false
+        default: ""
+        type: string
+      anchors_filename:
+        description: Optional projected anchors filename in DRIVE_RENDERS_CLEAN_FOLDER_ID (defaults to <spec_id>_projected_anchors.json)
+        required: false
+        default: ""
         type: string
       clean_master_path:
-        description: Path to single 0%-text Clean Master 3D render MP4
+        description: Local path to single 0%-text Clean Master 3D render MP4
         required: false
         default: out/clean_master_0pct_text.mp4
         type: string
       anchors_path:
-        description: Path to projected_anchors.json produced during 3D render
+        description: Local path to projected_anchors.json produced during 3D render
         required: false
         default: out/projected_anchors.json
         type: string
@@ -36,6 +58,24 @@ on:
         description: Comma-separated output languages (en,vi exports FINAL_EN.mp4 and FINAL_VN.mp4)
         required: true
         default: en,vi
+        type: string
+      tts_engine:
+        description: Neural TTS engine (0% gTTS strictly enforced)
+        required: false
+        default: edge-tts
+        type: choice
+        options:
+          - edge-tts
+          - vieneu_cpu
+      voice_en:
+        description: EN neural voice identifier for edge-tts
+        required: false
+        default: en-US-AndrewMultilingualNeural
+        type: string
+      voice_vi:
+        description: VN neural voice identifier for edge-tts
+        required: false
+        default: vi-VN-NamMinhNeural
         type: string
       audio_target_lufs:
         description: Target integrated loudness (locked to -14.1 LUFS)
@@ -102,9 +142,18 @@ jobs:
 
       - name: Validate cloud-only policy, -14.1 LUFS lock, bilingual targets, and watermark bounds
         env:
+          INPUT_SPEC_ID: ${{ inputs.spec_id }}
           INPUT_STORAGE: ${{ inputs.storage_policy }}
           INPUT_LUFS: ${{ inputs.audio_target_lufs }}
           INPUT_LANGS: ${{ inputs.languages }}
+          INPUT_TTS_ENGINE: ${{ inputs.tts_engine }}
+          SPEC_FILENAME: ${{ inputs.spec_filename }}
+          SPEC_FILE_ID: ${{ inputs.spec_file_id }}
+          CLEAN_MASTER_FILENAME: ${{ inputs.clean_master_filename }}
+          ANCHORS_FILENAME: ${{ inputs.anchors_filename }}
+          SPEC_PATH: ${{ inputs.spec_path }}
+          CLEAN_MASTER_PATH: ${{ inputs.clean_master_path }}
+          ANCHORS_PATH: ${{ inputs.anchors_path }}
           ENABLE_WATERMARK: ${{ inputs.enable_watermark }}
           WATERMARK_EN_FILENAME: ${{ inputs.watermark_en_filename }}
           WATERMARK_VN_FILENAME: ${{ inputs.watermark_vn_filename }}
@@ -115,8 +164,38 @@ jobs:
         run: |
           python3 - <<'PY'
           import os, re
+
           if os.environ["INPUT_STORAGE"] != "0pct_vps_cloud_only":
               raise SystemExit("Invalid storage policy: must be 0pct_vps_cloud_only")
+          tts_engine = os.environ.get("INPUT_TTS_ENGINE", "edge-tts")
+          if "gtts" in tts_engine.lower():
+              raise SystemExit(f"0% gTTS policy violation: '{tts_engine}' is forbidden")
+
+          input_spec_id = os.environ.get("INPUT_SPEC_ID", "").strip()
+          if not input_spec_id or ".." in input_spec_id or not re.fullmatch(r"^[A-Za-z0-9._-]+$", input_spec_id):
+              raise SystemExit(f"Unsafe spec_id: '{input_spec_id}'")
+
+          for fname_key in ("SPEC_FILENAME", "CLEAN_MASTER_FILENAME", "ANCHORS_FILENAME"):
+              val = os.environ.get(fname_key, "").strip()
+              if val and (".." in val or not re.fullmatch(r"^[A-Za-z0-9._-]+$", val)):
+                  raise SystemExit(f"Unsafe {fname_key}: '{val}'")
+
+          spec_file_id = os.environ.get("SPEC_FILE_ID", "").strip()
+          if spec_file_id and not re.fullmatch(r"^[A-Za-z0-9_-]+$", spec_file_id):
+              raise SystemExit(f"Unsafe spec_file_id: '{spec_file_id}'")
+
+          for path_key in ("SPEC_PATH", "CLEAN_MASTER_PATH", "ANCHORS_PATH"):
+              pval = os.environ.get(path_key, "").strip()
+              if pval:
+                  if (
+                      pval.startswith("/")
+                      or "\\" in pval
+                      or ".." in pval.split("/")
+                      or ".." in pval
+                      or not re.fullmatch(r"^[A-Za-z0-9._/-]+$", pval)
+                  ):
+                      raise SystemExit(f"Unsafe relative {path_key}: '{pval}'")
+
           lufs = float(os.environ["INPUT_LUFS"])
           if abs(lufs - (-14.1)) > 0.01:
               raise SystemExit(f"Invalid audio_target_lufs: expected -14.1, got {lufs}")
@@ -142,10 +221,101 @@ jobs:
               if x < 24 or x + w > 940 or y < 90 or y >= 1248:
                   raise SystemExit(f"Watermark placement out of safe zone: x={x}, y={y}, w={w}")
           print(
-              f"Post policy OK: storage=0pct_vps_cloud_only, lufs={lufs}, "
+              f"Post policy OK: storage=0pct_vps_cloud_only, lufs={lufs}, tts={tts_engine}, "
               f"languages={langs}, enable_watermark={os.environ['ENABLE_WATERMARK']}"
           )
           PY
+
+      - name: Install FFmpeg, rclone, Be Vietnam Pro font, and edge-tts (live mode)
+        if: ${{ !inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg rclone fontconfig curl >/dev/null
+          if apt-cache show fonts-be-vietnam-pro >/dev/null 2>&1; then
+            sudo apt-get install -y -qq fonts-be-vietnam-pro >/dev/null
+          else
+            sudo mkdir -p /usr/local/share/fonts/be-vietnam-pro
+            for weight in Regular Medium SemiBold Bold ExtraBold; do
+              sudo curl -fsSL \
+                "https://raw.githubusercontent.com/google/fonts/main/ofl/bevietnampro/BeVietnamPro-${weight}.ttf" \
+                -o "/usr/local/share/fonts/be-vietnam-pro/BeVietnamPro-${weight}.ttf"
+            done
+          fi
+          sudo fc-cache -fv >/dev/null
+          fc-list | grep -i "Be Vietnam Pro" | head -n 5
+          python3 -m pip install --no-cache-dir edge-tts
+
+      - name: Fetch director spec and Clean Master from Drive (live mode)
+        if: ${{ !inputs.dry_run }}
+        env:
+          RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
+          RCLONE_REMOTE_NAME: ${{ vars.RCLONE_REMOTE_NAME || 'gdrive' }}
+          DRIVE_WORK_SPECS_FOLDER_ID: ${{ vars.DRIVE_WORK_SPECS_FOLDER_ID || secrets.DRIVE_WORK_SPECS_FOLDER_ID }}
+          DRIVE_RENDERS_CLEAN_FOLDER_ID: ${{ vars.DRIVE_RENDERS_CLEAN_FOLDER_ID || secrets.DRIVE_RENDERS_CLEAN_FOLDER_ID }}
+          SPEC_FILENAME: ${{ inputs.spec_filename }}
+          SPEC_FILE_ID: ${{ inputs.spec_file_id }}
+          SPEC_PATH: ${{ inputs.spec_path }}
+          CLEAN_MASTER_FILENAME: ${{ inputs.clean_master_filename }}
+          ANCHORS_FILENAME: ${{ inputs.anchors_filename }}
+          CLEAN_MASTER_PATH: ${{ inputs.clean_master_path }}
+          ANCHORS_PATH: ${{ inputs.anchors_path }}
+        run: |
+          set -euo pipefail
+          mkdir -p out/post_inputs
+          if [ -n "${SPEC_PATH}" ] && [ -f "${SPEC_PATH}" ]; then
+            cp "${SPEC_PATH}" out/post_inputs/director_spec.json
+          else
+            python3 cloud/drive_sync.py fetch-spec \
+              --filename "${SPEC_FILENAME}" \
+              --file-id "${SPEC_FILE_ID}" \
+              --out out/post_inputs/director_spec.json
+          fi
+
+          RESOLVED_SPEC_ID="$(python3 - <<'PY'
+          import json, os, re
+          spec = json.loads(open("out/post_inputs/director_spec.json", encoding="utf-8").read())
+          sid = str(spec.get("spec_id") or "")
+          if (
+              not sid
+              or ".." in sid
+              or any(ch in sid for ch in ("\r", "\n"))
+              or not re.fullmatch(r"^[A-Za-z0-9._-]+$", sid)
+          ):
+              raise SystemExit(f"Unsafe RESOLVED_SPEC_ID in director_spec.json: {sid!r}")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as fh:
+              fh.write(f"RESOLVED_SPEC_ID={sid}\n")
+              fh.write("RESOLVED_SPEC_PATH=out/post_inputs/director_spec.json\n")
+          print(sid)
+          PY
+          )"
+
+          if [ -f "${CLEAN_MASTER_PATH}" ]; then
+            CLEAN_FILE="${CLEAN_MASTER_PATH}"
+          else
+            TARGET_CLEAN="${CLEAN_MASTER_FILENAME:-${RESOLVED_SPEC_ID}_clean_master_0pct_text.mp4}"
+            CLEAN_FILE="out/post_inputs/${TARGET_CLEAN}"
+            python3 cloud/drive_sync.py fetch-file \
+              --folder-role clean \
+              --filename "${TARGET_CLEAN}" \
+              --out "${CLEAN_FILE}"
+          fi
+          echo "RESOLVED_CLEAN_MASTER=${CLEAN_FILE}" >> "${GITHUB_ENV}"
+
+          if [ -f "${ANCHORS_PATH}" ]; then
+            echo "RESOLVED_ANCHORS=${ANCHORS_PATH}" >> "${GITHUB_ENV}"
+          else
+            TARGET_ANCHORS="${ANCHORS_FILENAME:-${RESOLVED_SPEC_ID}_projected_anchors.json}"
+            ANCHORS_FILE="out/post_inputs/${TARGET_ANCHORS}"
+            if python3 cloud/drive_sync.py fetch-file \
+              --folder-role clean \
+              --filename "${TARGET_ANCHORS}" \
+              --out "${ANCHORS_FILE}"; then
+              echo "RESOLVED_ANCHORS=${ANCHORS_FILE}" >> "${GITHUB_ENV}"
+            else
+              echo "RESOLVED_ANCHORS=" >> "${GITHUB_ENV}"
+            fi
+          fi
 
       - name: Download and verify EN/VN RGBA PNG watermarks from cloud templates folder
         if: ${{ inputs.enable_watermark }}
@@ -177,24 +347,20 @@ jobs:
 
           RCLONE_CONF="${WM_TMP_DIR}/rclone.conf"
           trap 'rm -f "${RCLONE_CONF:-}"' EXIT
-          printf '%s' "${RCLONE_CONFIG_B64}" | base64 --decode > "${RCLONE_CONF}"
-          chmod 600 "${RCLONE_CONF}"
 
           if ! command -v rclone >/dev/null 2>&1; then
             sudo apt-get update -qq && sudo apt-get install -y -qq rclone >/dev/null
           fi
 
-          rclone copyto \
-            --config "${RCLONE_CONF}" \
-            --drive-root-folder-id "${DRIVE_TEMPLATES_3D_FOLDER_ID}" \
-            "${RCLONE_REMOTE_NAME}:${WATERMARK_EN_FILENAME}" \
-            "${WM_TMP_DIR}/${WATERMARK_EN_FILENAME}"
+          python3 cloud/drive_sync.py fetch-file \
+            --folder-role templates \
+            --filename "${WATERMARK_EN_FILENAME}" \
+            --out "${WM_TMP_DIR}/${WATERMARK_EN_FILENAME}"
 
-          rclone copyto \
-            --config "${RCLONE_CONF}" \
-            --drive-root-folder-id "${DRIVE_TEMPLATES_3D_FOLDER_ID}" \
-            "${RCLONE_REMOTE_NAME}:${WATERMARK_VN_FILENAME}" \
-            "${WM_TMP_DIR}/${WATERMARK_VN_FILENAME}"
+          python3 cloud/drive_sync.py fetch-file \
+            --folder-role templates \
+            --filename "${WATERMARK_VN_FILENAME}" \
+            --out "${WM_TMP_DIR}/${WATERMARK_VN_FILENAME}"
 
           rm -f "${RCLONE_CONF}"
 
@@ -212,12 +378,13 @@ jobs:
 
       - name: Build bilingual FINAL_EN.mp4 and FINAL_VN.mp4 plans from single 0%-text Clean Master
         env:
-          SPEC_ID: ${{ inputs.spec_id }}
-          SPEC_PATH: ${{ inputs.spec_path }}
-          CLEAN_MASTER_PATH: ${{ inputs.clean_master_path }}
-          ANCHORS_PATH: ${{ inputs.anchors_path }}
+          SPEC_ID: ${{ env.RESOLVED_SPEC_ID || inputs.spec_id }}
+          SPEC_PATH: ${{ env.RESOLVED_SPEC_PATH || inputs.spec_path }}
+          CLEAN_MASTER_PATH: ${{ env.RESOLVED_CLEAN_MASTER || inputs.clean_master_path }}
+          ANCHORS_PATH: ${{ env.RESOLVED_ANCHORS || inputs.anchors_path }}
           STAGE_NAME: ${{ inputs.stage }}
           DRY_RUN: ${{ inputs.dry_run }}
+          TTS_ENGINE: ${{ inputs.tts_engine }}
           TARGET_LUFS: ${{ inputs.audio_target_lufs }}
           ENABLE_WATERMARK: ${{ inputs.enable_watermark }}
           WATERMARK_EN_FILENAME: ${{ inputs.watermark_en_filename }}
@@ -229,7 +396,84 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p out/post
-          if [ ! -f "$ANCHORS_PATH" ]; then
+
+          if [ "${DRY_RUN}" = "true" ] && { [ -z "${SPEC_PATH}" ] || [ ! -f "${SPEC_PATH}" ]; }; then
+            python3 - <<'PY'
+          import json, os, pathlib, re
+
+          sid = os.environ.get("SPEC_ID", "dry_run_preview").strip()
+          if not sid or ".." in sid or not re.fullmatch(r"^[A-Za-z0-9._-]+$", sid):
+              raise SystemExit(f"Unsafe SPEC_ID for dry-run synthesis: {sid!r}")
+          dry_spec = {
+              "schema_version": "1.0.0",
+              "spec_id": sid,
+              "pipeline_id": "pipe_explainer_3d_01",
+              "template_id": "GEO_DRY_RUN",
+              "title": {"vi": "Kiểm thử bản đồ địa lý", "en": "Geographic map dry run"},
+              "style": "MAP_LIGHT",
+              "aspect_ratio": "9:16",
+              "duration_mode": "short_reel",
+              "target_duration_sec": 10.0,
+              "languages": ["vi", "en"],
+              "storage_policy": "0pct_vps_cloud_only",
+              "audio_target_lufs": -14.1,
+              "render_config": {
+                  "stage": os.environ.get("STAGE_NAME", "map_to_3d_geo"),
+                  "engine_mode": "MAP_LIGHT",
+                  "engine": "BLENDER_WORKBENCH",
+                  "fps": 30,
+                  "font_family": "Be Vietnam Pro",
+                  "tts_engine": os.environ.get("TTS_ENGINE", "edge-tts"),
+              },
+              "acts": [
+                  {
+                      "name": "Hook",
+                      "start_sec": 0.0,
+                      "end_sec": 10.0,
+                      "narration": {
+                          "vi": "Hai đảo chỉ cách gần 4 km nhưng lệch 21 giờ.",
+                          "en": "Two islands sit about 4 km apart yet 21 hours apart.",
+                      },
+                      "hud_callouts": [
+                          {
+                              "id": "hud_dry_run_gap",
+                              "anchor_id": "primary_anchor",
+                              "label": {"vi": "Gần 4 km", "en": "About 4 km"},
+                              "color": "#F97316",
+                          }
+                      ],
+                      "subtitles": [
+                          {
+                              "start_sec": 0.0,
+                              "end_sec": 5.0,
+                              "text": {"vi": "Cách gần 4 km", "en": "About 4 km apart"},
+                              "highlight_words": {"vi": ["4"], "en": ["4"]},
+                          },
+                          {
+                              "start_sec": 5.0,
+                              "end_sec": 10.0,
+                              "text": {"vi": "Lệch 21 giờ", "en": "Yet 21 hours apart"},
+                              "highlight_words": {"vi": ["21"], "en": ["21"]},
+                          },
+                      ],
+                  }
+              ],
+          }
+          out_path = pathlib.Path("out/post/dry_run_spec.json")
+          out_path.write_text(json.dumps(dry_spec, ensure_ascii=False, indent=2), encoding="utf-8")
+          print(f"Synthesized minimal dry-run spec at {out_path} for spec_id={sid}")
+          PY
+            EFFECTIVE_SPEC_PATH="out/post/dry_run_spec.json"
+          else
+            if [ -z "${SPEC_PATH}" ] || [ ! -f "${SPEC_PATH}" ]; then
+              echo "ERROR: Director spec file not found at SPEC_PATH='${SPEC_PATH}'." >&2
+              exit 1
+            fi
+            EFFECTIVE_SPEC_PATH="${SPEC_PATH}"
+          fi
+          echo "EFFECTIVE_SPEC_PATH=${EFFECTIVE_SPEC_PATH}" >> "${GITHUB_ENV}"
+
+          if [ -z "${ANCHORS_PATH}" ] || [ ! -f "${ANCHORS_PATH}" ]; then
             python3 stages/build_stages.py \
               --dry-run \
               --stage "$STAGE_NAME" \
@@ -243,7 +487,128 @@ jobs:
           else
             ANCHORS_FILE="$ANCHORS_PATH"
           fi
+          echo "EFFECTIVE_ANCHORS_FILE=${ANCHORS_FILE}" >> "${GITHUB_ENV}"
 
+          EN_WM_ARGS=()
+          VN_WM_ARGS=()
+          if [ "${ENABLE_WATERMARK}" = "true" ]; then
+            WM_DIR="${WM_TMP_DIR:-${RUNNER_TEMP:-/tmp}/zeromeridian_watermarks}"
+            EN_WM_ARGS=(
+              --watermark-en "${WM_DIR}/${WATERMARK_EN_FILENAME}"
+              --watermark-x "${WATERMARK_X}"
+              --watermark-y "${WATERMARK_Y}"
+              --watermark-width "${WATERMARK_WIDTH}"
+              --watermark-opacity "${WATERMARK_OPACITY}"
+              --require-watermark
+            )
+            VN_WM_ARGS=(
+              --watermark-vn "${WM_DIR}/${WATERMARK_VN_FILENAME}"
+              --watermark-x "${WATERMARK_X}"
+              --watermark-y "${WATERMARK_Y}"
+              --watermark-width "${WATERMARK_WIDTH}"
+              --watermark-opacity "${WATERMARK_OPACITY}"
+              --require-watermark
+            )
+          fi
+
+          python3 post/render_hud_sub_tts.py \
+            --spec "${EFFECTIVE_SPEC_PATH}" \
+            --anchors "$ANCHORS_FILE" \
+            --lang en \
+            --tts-engine "$TTS_ENGINE" \
+            --clean-master "$CLEAN_MASTER_PATH" \
+            --output-name "${SPEC_ID}_FINAL_EN.mp4" \
+            --target-lufs "$TARGET_LUFS" \
+            --out-dir out/post/en \
+            "${EN_WM_ARGS[@]}" \
+            --dry-run
+
+          python3 post/render_hud_sub_tts.py \
+            --spec "${EFFECTIVE_SPEC_PATH}" \
+            --anchors "$ANCHORS_FILE" \
+            --lang vi \
+            --tts-engine "$TTS_ENGINE" \
+            --clean-master "$CLEAN_MASTER_PATH" \
+            --output-name "${SPEC_ID}_FINAL_VN.mp4" \
+            --target-lufs "$TARGET_LUFS" \
+            --out-dir out/post/vi \
+            "${VN_WM_ARGS[@]}" \
+            --dry-run
+
+          python3 - <<'PY'
+          import json, os, pathlib
+          spec_id = os.environ["SPEC_ID"]
+          en_plan = json.loads(pathlib.Path("out/post/en/post_plan_en.json").read_text(encoding="utf-8"))
+          vi_plan = json.loads(pathlib.Path("out/post/vi/post_plan_vi.json").read_text(encoding="utf-8"))
+          assert en_plan["output_video"].endswith("FINAL_EN.mp4")
+          assert vi_plan["output_video"].endswith("FINAL_VN.mp4")
+          assert en_plan["audio_target_lufs"] == -14.1
+          assert vi_plan["audio_target_lufs"] == -14.1
+          assert en_plan["clean_master_source"] == vi_plan["clean_master_source"]
+          wm_enabled = os.environ["ENABLE_WATERMARK"].lower() == "true"
+          if wm_enabled:
+              assert en_plan["watermark"]["enabled"] is True
+              assert vi_plan["watermark"]["enabled"] is True
+          manifest = {
+              "schema_version": "1.0.0",
+              "spec_id": spec_id,
+              "execution_host": "github_actions_public_runner",
+              "storage_policy": "0pct_vps_cloud_only",
+              "clean_master_source": en_plan["clean_master_source"],
+              "clean_master_zero_text": True,
+              "clean_master_zero_watermark": True,
+              "audio_target_lufs": -14.1,
+              "loudnorm_filter": "loudnorm=I=-14.1:TP=-1.5:LRA=7",
+              "watermark_enabled": wm_enabled,
+              "exports": {
+                  "en": {
+                      "output_video": f"out/post/en/{spec_id}_FINAL_EN.mp4",
+                      "plan_path": "out/post/en/post_plan_en.json",
+                      "subtitles_ass": "out/post/en/subtitles_en.ass",
+                      "branding": en_plan["branding"],
+                      "watermark": en_plan["watermark"],
+                  },
+                  "vi": {
+                      "output_video": f"out/post/vi/{spec_id}_FINAL_VN.mp4",
+                      "plan_path": "out/post/vi/post_plan_vi.json",
+                      "subtitles_ass": "out/post/vi/subtitles_vi.ass",
+                      "branding": vi_plan["branding"],
+                      "watermark": vi_plan["watermark"],
+                  },
+              },
+          }
+          pathlib.Path("out/post/bilingual_export_manifest.json").write_text(
+              json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+          )
+          print(
+              f"Bilingual export manifest ready: {spec_id}_FINAL_EN.mp4 + {spec_id}_FINAL_VN.mp4 @ -14.1 LUFS "
+              f"(watermark_enabled={wm_enabled})"
+          )
+          PY
+
+      - name: Synthesize FINAL_EN.mp4 and FINAL_VN.mp4 at -14.1 LUFS and upload to Drive when dry_run is false
+        if: ${{ !inputs.dry_run }}
+        env:
+          SPEC_ID: ${{ env.RESOLVED_SPEC_ID || inputs.spec_id }}
+          SPEC_PATH: ${{ env.EFFECTIVE_SPEC_PATH || env.RESOLVED_SPEC_PATH || inputs.spec_path }}
+          CLEAN_MASTER_PATH: ${{ env.RESOLVED_CLEAN_MASTER || inputs.clean_master_path }}
+          ANCHORS_FILE: ${{ env.EFFECTIVE_ANCHORS_FILE }}
+          TTS_ENGINE: ${{ inputs.tts_engine }}
+          VOICE_EN: ${{ inputs.voice_en }}
+          VOICE_VI: ${{ inputs.voice_vi }}
+          TARGET_LUFS: ${{ inputs.audio_target_lufs }}
+          ENABLE_WATERMARK: ${{ inputs.enable_watermark }}
+          WATERMARK_EN_FILENAME: ${{ inputs.watermark_en_filename }}
+          WATERMARK_VN_FILENAME: ${{ inputs.watermark_vn_filename }}
+          WATERMARK_X: ${{ inputs.watermark_x }}
+          WATERMARK_Y: ${{ inputs.watermark_y }}
+          WATERMARK_WIDTH: ${{ inputs.watermark_width }}
+          WATERMARK_OPACITY: ${{ inputs.watermark_opacity }}
+          RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
+          RCLONE_REMOTE_NAME: ${{ vars.RCLONE_REMOTE_NAME || 'gdrive' }}
+          DRIVE_PRODUCTS_FINAL_FOLDER_ID: ${{ vars.DRIVE_PRODUCTS_FINAL_FOLDER_ID || secrets.DRIVE_PRODUCTS_FINAL_FOLDER_ID }}
+        run: |
+          set -euo pipefail
           EN_WM_ARGS=()
           VN_WM_ARGS=()
           if [ "${ENABLE_WATERMARK}" = "true" ]; then
@@ -270,144 +635,49 @@ jobs:
             --spec "$SPEC_PATH" \
             --anchors "$ANCHORS_FILE" \
             --lang en \
+            --tts-engine "$TTS_ENGINE" \
+            --voice "$VOICE_EN" \
             --clean-master "$CLEAN_MASTER_PATH" \
-            --output-name FINAL_EN.mp4 \
+            --output-name "${SPEC_ID}_FINAL_EN.mp4" \
             --target-lufs "$TARGET_LUFS" \
             --out-dir out/post/en \
-            "${EN_WM_ARGS[@]}" \
-            --dry-run
+            "${EN_WM_ARGS[@]}"
 
           python3 post/render_hud_sub_tts.py \
             --spec "$SPEC_PATH" \
             --anchors "$ANCHORS_FILE" \
             --lang vi \
+            --tts-engine "$TTS_ENGINE" \
+            --voice "$VOICE_VI" \
             --clean-master "$CLEAN_MASTER_PATH" \
-            --output-name FINAL_VN.mp4 \
+            --output-name "${SPEC_ID}_FINAL_VN.mp4" \
             --target-lufs "$TARGET_LUFS" \
             --out-dir out/post/vi \
-            "${VN_WM_ARGS[@]}" \
-            --dry-run
+            "${VN_WM_ARGS[@]}"
 
-          python3 - <<'PY'
-          import json, os, pathlib
-          en_plan = json.loads(pathlib.Path("out/post/en/post_plan_en.json").read_text(encoding="utf-8"))
-          vi_plan = json.loads(pathlib.Path("out/post/vi/post_plan_vi.json").read_text(encoding="utf-8"))
-          assert en_plan["output_video"] == "FINAL_EN.mp4"
-          assert vi_plan["output_video"] == "FINAL_VN.mp4"
-          assert en_plan["audio_target_lufs"] == -14.1
-          assert vi_plan["audio_target_lufs"] == -14.1
-          assert en_plan["clean_master_source"] == vi_plan["clean_master_source"]
-          wm_enabled = os.environ["ENABLE_WATERMARK"].lower() == "true"
-          if wm_enabled:
-              assert en_plan["watermark"]["enabled"] is True
-              assert vi_plan["watermark"]["enabled"] is True
-          manifest = {
-              "schema_version": "1.0.0",
-              "spec_id": os.environ["SPEC_ID"],
-              "execution_host": "github_actions_public_runner",
-              "storage_policy": "0pct_vps_cloud_only",
-              "clean_master_source": en_plan["clean_master_source"],
-              "clean_master_zero_text": True,
-              "clean_master_zero_watermark": True,
-              "audio_target_lufs": -14.1,
-              "loudnorm_filter": "loudnorm=I=-14.1:TP=-1.5:LRA=7",
-              "watermark_enabled": wm_enabled,
-              "exports": {
-                  "en": {
-                      "output_video": "out/post/FINAL_EN.mp4",
-                      "plan_path": "out/post/en/post_plan_en.json",
-                      "subtitles_ass": "out/post/en/subtitles_en.ass",
-                      "branding": en_plan["branding"],
-                      "watermark": en_plan["watermark"],
-                  },
-                  "vi": {
-                      "output_video": "out/post/FINAL_VN.mp4",
-                      "plan_path": "out/post/vi/post_plan_vi.json",
-                      "subtitles_ass": "out/post/vi/subtitles_vi.ass",
-                      "branding": vi_plan["branding"],
-                      "watermark": vi_plan["watermark"],
-                  },
-              },
-          }
-          pathlib.Path("out/post/bilingual_export_manifest.json").write_text(
-              json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
-          )
-          print(
-              f"Bilingual export manifest ready: FINAL_EN.mp4 + FINAL_VN.mp4 @ -14.1 LUFS "
-              f"(watermark_enabled={wm_enabled})"
-          )
-          PY
+          python3 cloud/drive_sync.py upload-file \
+            --folder-role final \
+            --local "out/post/en/${SPEC_ID}_FINAL_EN.mp4"
 
-      - name: Synthesize FINAL_EN.mp4 and FINAL_VN.mp4 at -14.1 LUFS when dry_run is false
-        if: ${{ !inputs.dry_run }}
-        env:
-          CLEAN_MASTER_PATH: ${{ inputs.clean_master_path }}
-          CLOUD_UPLOAD_WEBHOOK_URL: ${{ secrets.CLOUD_UPLOAD_WEBHOOK_URL }}
-          ENABLE_WATERMARK: ${{ inputs.enable_watermark }}
-        run: |
-          set -euo pipefail
-          if [ ! -f "$CLEAN_MASTER_PATH" ]; then
-            echo "Clean Master not present at $CLEAN_MASTER_PATH; provide rendered 0%-text Clean Master MP4."
-            exit 1
-          fi
-          python3 - <<'PY'
-          import json, os, pathlib, subprocess
-
-          clean_master = os.environ["CLEAN_MASTER_PATH"]
-          wm_enabled = os.environ["ENABLE_WATERMARK"].lower() == "true"
-          for lang, out_mp4 in (("en", "FINAL_EN.mp4"), ("vi", "FINAL_VN.mp4")):
-              plan_path = pathlib.Path(f"out/post/{lang}/post_plan_{lang}.json")
-              plan = json.loads(plan_path.read_text(encoding="utf-8"))
-              tts_wav = pathlib.Path(f"out/post/{lang}/tts_{lang}.wav")
-              ass_sub = pathlib.Path(f"out/post/{lang}/subtitles_{lang}.ass")
-              if not tts_wav.is_file():
-                  raise SystemExit(
-                      f"Missing TTS track {tts_wav}; synthesize via VieNeu-TTS v3 Turbo step before muxing."
-                  )
-              loudnorm = plan["loudnorm_filter"]
-              if wm_enabled:
-                  wm_info = plan.get("watermark") or {}
-                  wm_path = wm_info.get("path")
-                  wm_filter = wm_info.get("filter_complex")
-                  if not wm_path or not pathlib.Path(wm_path).is_file() or not wm_filter:
-                      raise SystemExit(f"Missing validated watermark PNG or filter for lang={lang}")
-                  filter_complex = (
-                      f"[0:v]ass={ass_sub}[vsub];{wm_filter};[1:a]{loudnorm}[aout]"
-                  )
-                  cmd = [
-                      "ffmpeg", "-y",
-                      "-i", clean_master,
-                      "-i", str(tts_wav),
-                      "-i", wm_path,
-                      "-filter_complex", filter_complex,
-                      "-map", "[vout]", "-map", "[aout]",
-                      "-c:v", "libx264", "-profile:v", "high", "-level:v", "4.2", "-pix_fmt", "yuv420p",
-                      "-c:a", "aac", "-b:a", "192k",
-                      f"out/post/{out_mp4}",
-                  ]
-              else:
-                  cmd = [
-                      "ffmpeg", "-y",
-                      "-i", clean_master,
-                      "-i", str(tts_wav),
-                      "-filter_complex", f"[0:v]ass={ass_sub}[vout];[1:a]{loudnorm}[aout]",
-                      "-map", "[vout]", "-map", "[aout]",
-                      "-c:v", "libx264", "-profile:v", "high", "-level:v", "4.2", "-pix_fmt", "yuv420p",
-                      "-c:a", "aac", "-b:a", "192k",
-                      f"out/post/{out_mp4}",
-                  ]
-              subprocess.run(cmd, check=True)
-          PY
-          echo "If CLOUD_UPLOAD_WEBHOOK_URL secret is configured at runtime, push FINAL_EN.mp4 and FINAL_VN.mp4 directly to cloud object storage."
+          python3 cloud/drive_sync.py upload-file \
+            --folder-role final \
+            --local "out/post/vi/${SPEC_ID}_FINAL_VN.mp4"
 
       - name: Cleanup temporary watermark PNGs
         if: always()
         run: |
-          rm -rf "${WM_TMP_DIR:-${RUNNER_TEMP:-/tmp}/zeromeridian_watermarks}"
+          rm -rf "${WM_TMP_DIR:-${RUNNER_TEMP:-/tmp}/zeromeridian_watermarks}" "${RUNNER_TEMP:-/tmp}"/rclone_cfg_*
 
-      - name: Upload bilingual post-production artifacts (FINAL_EN + FINAL_VN)
+      - name: Upload bilingual post-production artifacts (FINAL_EN + FINAL_VN plans & verification)
         uses: actions/upload-artifact@v4
         with:
-          name: post-bilingual-${{ inputs.spec_id }}
-          path: out/post/
+          name: post-bilingual-${{ env.RESOLVED_SPEC_ID || inputs.spec_id }}
+          path: |
+            out/post/bilingual_export_manifest.json
+            out/post/en/post_plan_en.json
+            out/post/en/subtitles_en.ass
+            out/post/en/post_verification_en.json
+            out/post/vi/post_plan_vi.json
+            out/post/vi/subtitles_vi.ass
+            out/post/vi/post_verification_vi.json
           retention-days: 3
