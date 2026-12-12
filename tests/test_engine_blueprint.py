@@ -32,6 +32,7 @@ ALLOWED_WORKFLOWS = (
     "01_preview_qa.yml",
     "02_render_3d_matrix.yml",
     "03_post_hud_tts.yml",
+    "04_engine_a_reefer_poc.yml",
 )
 
 BINARY_EXTENSIONS = {
@@ -962,6 +963,121 @@ class TestEngineBlueprint(unittest.TestCase):
                 )
                 self.assertTrue(res["ok"])
                 self.assertTrue(out_mp4.is_file() and out_mp4.stat().st_size > 0)
+
+    def test_xray_and_nwl_brand_profiles_and_geo_watermark_isolation(self) -> None:
+        render_mod = _load_render_module()
+        script = BLUEPRINT_ROOT / "post" / "render_hud_sub_tts.py"
+
+        # Non-Geo profiles exist with 0% Geo Facts watermark defaults
+        for prof in ("xray_civilian", "nwl_tpl04", "clean"):
+            en_prof = render_mod.get_brand_profile("en", profile=prof)
+            vi_prof = render_mod.get_brand_profile("vi", profile=prof)
+            self.assertEqual(en_prof["profile"], prof)
+            self.assertEqual(vi_prof["profile"], prof)
+            self.assertIsNone(en_prof["watermark_filename"])
+            self.assertIsNone(vi_prof["watermark_filename"])
+            self.assertFalse(en_prof["watermark_default_enabled"])
+            self.assertNotIn("ZeroMeridian", en_prof["channel"])
+            self.assertNotIn("Kinh Tuyến Số 0", vi_prof["channel"])
+
+        with self.assertRaises(ValueError):
+            render_mod.get_brand_profile("en", profile="unknown_profile")
+
+        nwl_spec = _make_sample_director_spec("gần 4 km")
+        nwl_spec["spec_id"] = "xray_04_reefer_container_airflow"
+        nwl_spec["template_id"] = "NWL_TPL_04_XRAY_04"
+        nwl_spec["style"] = "CUTAWAY_XRAY"
+        nwl_spec["render_config"]["stage"] = "xray_cutaway_studio"
+
+        # Auto profile detects nwl_tpl04 with watermark off
+        plan_auto_en = render_mod.build_post_plan(nwl_spec, None, "en")
+        self.assertEqual(plan_auto_en["branding"]["profile"], "nwl_tpl04")
+        self.assertFalse(plan_auto_en["watermark"]["enabled"])
+        self.assertIsNone(plan_auto_en["branding"]["expected_watermark_filename"])
+
+        # Explicit xray_civilian override works for Track 2 dual-use
+        plan_xray_vi = render_mod.build_post_plan(
+            nwl_spec, None, "vi", brand_profile="xray_civilian", disable_watermark=True
+        )
+        self.assertEqual(plan_xray_vi["branding"]["profile"], "xray_civilian")
+        self.assertEqual(plan_xray_vi["branding"]["channel"], "Giải Mã Kỹ Thuật 3D")
+        self.assertFalse(plan_xray_vi["watermark"]["enabled"])
+        self.assertTrue(plan_xray_vi["watermark"]["disabled_explicitly"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            geo_en_png = _write_synthetic_rgba_png(
+                tmp_path / "watermark_zeromeridian_en_transparent.png", 377, 100
+            )
+            custom_nwl_png = _write_synthetic_rgba_png(
+                tmp_path / "watermark_nwl_tpl04_en_transparent.png", 360, 100
+            )
+
+            # Fail closed: Geo Facts watermark PNG cannot leak onto NWL / X-Ray profile
+            with self.assertRaises(ValueError):
+                render_mod.build_post_plan(
+                    nwl_spec, None, "en", watermark_path=geo_en_png
+                )
+
+            # Explicit --disable-watermark overrides watermark_path cleanly without error
+            plan_disabled = render_mod.build_post_plan(
+                nwl_spec, None, "en", watermark_path=geo_en_png, disable_watermark=True
+            )
+            self.assertFalse(plan_disabled["watermark"]["enabled"])
+
+            # Contradictory disable_watermark + require_watermark fails closed
+            with self.assertRaises(ValueError):
+                render_mod.build_post_plan(
+                    nwl_spec, None, "en", disable_watermark=True, require_watermark=True
+                )
+
+            # Non-Geo custom watermark PNG is allowed on NWL profile
+            plan_custom = render_mod.build_post_plan(
+                nwl_spec, None, "en", watermark_path=custom_nwl_png
+            )
+            self.assertTrue(plan_custom["watermark"]["enabled"])
+            self.assertEqual(plan_custom["watermark"]["filename"], custom_nwl_png.name)
+
+            # CLI flags --brand-profile and --disable-watermark work end-to-end
+            spec_path = tmp_path / "nwl_spec.json"
+            spec_path.write_text(json.dumps(nwl_spec, ensure_ascii=False), encoding="utf-8")
+            out_dir = tmp_path / "cli_nwl"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(script),
+                    "--spec",
+                    str(spec_path),
+                    "--lang",
+                    "en",
+                    "--brand-profile",
+                    "xray_civilian",
+                    "--disable-watermark",
+                    "--out-dir",
+                    str(out_dir),
+                    "--dry-run",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            report = json.loads(proc.stdout)
+            self.assertEqual(report["branding"]["profile"], "xray_civilian")
+            self.assertFalse(report["watermark"]["enabled"])
+
+        # 03_post_hud_tts.yml exposes brand_profile input and cross-brand guard
+        wf_raw = (BLUEPRINT_ROOT / ".github" / "workflows" / "03_post_hud_tts.yml").read_text(
+            encoding="utf-8"
+        )
+        wf = yaml.safe_load(wf_raw)
+        inputs = wf.get("on", wf.get(True))["workflow_dispatch"]["inputs"]
+        self.assertIn("brand_profile", inputs)
+        self.assertEqual(inputs["brand_profile"]["default"], "auto")
+        for opt in ("auto", "geo_facts", "xray_civilian", "nwl_tpl04", "clean"):
+            self.assertIn(opt, inputs["brand_profile"]["options"])
+        self.assertIn("--brand-profile", wf_raw)
+        self.assertIn("--disable-watermark", wf_raw)
 
 
 if __name__ == "__main__":

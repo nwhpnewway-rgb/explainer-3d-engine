@@ -1,0 +1,174 @@
+name: 04 Engine A 3D CAD Reefer PoC (Contact Sheet & Clean Master)
+
+on:
+  workflow_dispatch:
+    inputs:
+      spec_id:
+        description: Spec identifier for Engine A cutaway episode (Incoterms slugs rejected fail-closed)
+        required: true
+        default: xray_04_reefer_container_airflow
+        type: string
+      mode:
+        description: Execution mode (contact_sheet = 6-frame 360p QA, clean_master = 1080x1920 30fps, all = both)
+        required: true
+        default: all
+        type: choice
+        options:
+          - contact_sheet
+          - clean_master
+          - all
+      storage_policy:
+        description: Must remain cloud-only (0% VPS media storage)
+        required: true
+        default: 0pct_vps_cloud_only
+        type: string
+      upload_to_drive:
+        description: Upload Clean Master MP4 + projected_anchors.json to DRIVE_RENDERS_CLEAN_FOLDER_ID when dry_run=false
+        required: false
+        default: true
+        type: boolean
+      dry_run:
+        description: Run offline unit tests and dry-run manifests without launching headless Chromium
+        required: false
+        default: true
+        type: boolean
+
+jobs:
+  engine-a-reefer-poc:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24 (Engine A runtime)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Setup Python 3.12 (Drive sync & QA helpers)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Enforce cloud policy, scope lock (0% Incoterms cutaway), and input sanitization
+        env:
+          INPUT_SPEC_ID: ${{ inputs.spec_id }}
+          INPUT_STORAGE: ${{ inputs.storage_policy }}
+        run: |
+          node -e '
+            const sid = process.env.INPUT_SPEC_ID || "";
+            const storage = process.env.INPUT_STORAGE || "";
+            if (storage !== "0pct_vps_cloud_only") {
+              throw new Error(`Invalid storage_policy: ${storage}`);
+            }
+            if (!/^[a-z0-9][a-z0-9_-]{2,63}$/.test(sid)) {
+              throw new Error(`Unsafe spec_id: ${sid}`);
+            }
+            if (/incoterms|fob[_-]?cif|fca[_-]?exw|tpl[_-]?05/i.test(sid)) {
+              throw new Error(`Scope lock violation: Engine A 3D cutaway is forbidden for Incoterms 2020 (${sid}).`);
+            }
+            console.log(`Engine A policy OK: spec_id=${sid}, storage=${storage}`);
+          '
+
+      - name: Run Engine A simModel SSOT & scope lock unit tests
+        run: node --test engine_a/test/sim_model.test.mjs
+
+      - name: Run Engine A dry-run (6-frame Contact Sheet manifest & 1080x1920 Clean Master plan)
+        if: ${{ inputs.dry_run }}
+        env:
+          INPUT_SPEC_ID: ${{ inputs.spec_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p out/engine_a
+          node engine_a/scripts/build.mjs --clean-master --dry-run --spec-id "${INPUT_SPEC_ID}"
+          node engine_a/scripts/shoot.mjs \
+            --dry-run \
+            --spec-id "${INPUT_SPEC_ID}" \
+            --manifest out/engine_a/contact_sheet_manifest.json
+          node engine_a/scripts/render_clean_master.mjs \
+            --dry-run \
+            --spec-id "${INPUT_SPEC_ID}" \
+            --out-video "out/engine_a/${INPUT_SPEC_ID}_clean_master_0pct_text.mp4" \
+            --out-anchors "out/engine_a/${INPUT_SPEC_ID}_projected_anchors.json" \
+            --out-manifest out/engine_a/clean_render_manifest.json
+
+      - name: Install Engine A dependencies, Chromium, FFmpeg, and rclone (live mode)
+        if: ${{ !inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg rclone chromium-browser >/dev/null || \
+            sudo apt-get install -y -qq ffmpeg rclone chromium >/dev/null
+          CHROME_BIN="$(command -v chromium-browser || command -v chromium || command -v google-chrome)"
+          echo "CHROME_PATH=${CHROME_BIN}" >> "${GITHUB_ENV}"
+          cd engine_a
+          npm install --no-audit --no-fund
+
+      - name: Build self-contained 0%-UI Clean Master HTML bundle (live mode)
+        if: ${{ !inputs.dry_run }}
+        env:
+          INPUT_SPEC_ID: ${{ inputs.spec_id }}
+        run: |
+          set -euo pipefail
+          node engine_a/scripts/build.mjs \
+            --clean-master \
+            --spec-id "${INPUT_SPEC_ID}" \
+            --out engine_a/dist/reefer_40hc_clean.html
+
+      - name: Capture 6-frame 360p Contact Sheet QA grid (live mode)
+        if: ${{ !inputs.dry_run && (inputs.mode == 'contact_sheet' || inputs.mode == 'all') }}
+        env:
+          INPUT_SPEC_ID: ${{ inputs.spec_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p out/engine_a
+          node engine_a/scripts/shoot.mjs \
+            --html engine_a/dist/reefer_40hc_clean.html \
+            --spec-id "${INPUT_SPEC_ID}" \
+            --out "out/engine_a/${INPUT_SPEC_ID}_contact_sheet_6frames_360p.png" \
+            --manifest out/engine_a/contact_sheet_manifest.json
+
+      - name: Render 1080x1920 @ 30fps 0%-text Clean Master MP4 & projected anchors (live mode)
+        if: ${{ !inputs.dry_run && (inputs.mode == 'clean_master' || inputs.mode == 'all') }}
+        env:
+          INPUT_SPEC_ID: ${{ inputs.spec_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p out/engine_a
+          node engine_a/scripts/render_clean_master.mjs \
+            --html engine_a/dist/reefer_40hc_clean.html \
+            --spec-id "${INPUT_SPEC_ID}" \
+            --out-video "out/engine_a/${INPUT_SPEC_ID}_clean_master_0pct_text.mp4" \
+            --out-anchors "out/engine_a/${INPUT_SPEC_ID}_projected_anchors.json" \
+            --out-manifest out/engine_a/clean_render_manifest.json
+
+      - name: Upload Clean Master & projected_anchors.json to DRIVE_RENDERS_CLEAN_FOLDER_ID (live mode)
+        if: ${{ !inputs.dry_run && inputs.upload_to_drive && (inputs.mode == 'clean_master' || inputs.mode == 'all') }}
+        env:
+          INPUT_SPEC_ID: ${{ inputs.spec_id }}
+          RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
+          RCLONE_REMOTE_NAME: ${{ vars.RCLONE_REMOTE_NAME || 'gdrive' }}
+          DRIVE_RENDERS_CLEAN_FOLDER_ID: ${{ vars.DRIVE_RENDERS_CLEAN_FOLDER_ID || secrets.DRIVE_RENDERS_CLEAN_FOLDER_ID }}
+        run: |
+          set -euo pipefail
+          python3 cloud/drive_sync.py upload-file \
+            --folder-role clean \
+            --local "out/engine_a/${INPUT_SPEC_ID}_clean_master_0pct_text.mp4"
+          python3 cloud/drive_sync.py upload-file \
+            --folder-role clean \
+            --local "out/engine_a/${INPUT_SPEC_ID}_projected_anchors.json"
+
+      - name: Cleanup ephemeral rclone configs
+        if: always()
+        run: rm -rf "${RUNNER_TEMP:-/tmp}"/rclone_cfg_*
+
+      - name: Upload Engine A PoC manifests & Contact Sheet artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-a-reefer-poc-${{ inputs.spec_id }}
+          path: |
+            out/engine_a/contact_sheet_manifest.json
+            out/engine_a/clean_render_manifest.json
+            out/engine_a/*_projected_anchors.json
+            out/engine_a/*_contact_sheet_6frames_360p.png
+          retention-days: 3

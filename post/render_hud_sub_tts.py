@@ -42,24 +42,108 @@ BRAND_PALETTE: dict[str, str] = {
     "orange_accent": "#F97316",
 }
 
+DEFAULT_BRAND_PROFILE = "geo_facts"
+
 BRAND_PROFILES: dict[str, dict[str, Any]] = {
     "EN": {
+        "profile": "geo_facts",
         "lang": "en",
         "channel": "ZeroMeridian",
         "handle": "@zeromeridian3d",
         "watermark_filename": "watermark_zeromeridian_en_transparent.png",
+        "watermark_default_enabled": True,
         "expected_png_size": (377, 100),
         "output_video": "FINAL_EN.mp4",
     },
     "VN": {
+        "profile": "geo_facts",
         "lang": "vi",
         "channel": "Kinh Tuyến Số 0",
         "handle": "@kinhtuyenso0",
         "watermark_filename": "watermark_kinhtuyenso0_vn_transparent.png",
+        "watermark_default_enabled": True,
         "expected_png_size": (417, 100),
         "output_video": "FINAL_VN.mp4",
     },
 }
+
+BRAND_PROFILE_PRESETS: dict[str, dict[str, dict[str, Any]]] = {
+    "geo_facts": BRAND_PROFILES,
+    "xray_civilian": {
+        "EN": {
+            "profile": "xray_civilian",
+            "lang": "en",
+            "channel": "X-Ray Engineering",
+            "handle": "@xrayengineering3d",
+            "watermark_filename": None,
+            "watermark_default_enabled": False,
+            "expected_png_size": None,
+            "output_video": "FINAL_EN.mp4",
+        },
+        "VN": {
+            "profile": "xray_civilian",
+            "lang": "vi",
+            "channel": "Giải Mã Kỹ Thuật 3D",
+            "handle": "@giaimakythuat3d",
+            "watermark_filename": None,
+            "watermark_default_enabled": False,
+            "expected_png_size": None,
+            "output_video": "FINAL_VN.mp4",
+        },
+    },
+    "nwl_tpl04": {
+        "EN": {
+            "profile": "nwl_tpl04",
+            "lang": "en",
+            "channel": "NWL TPL_04 Logistics",
+            "handle": "@nwl_tpl04",
+            "watermark_filename": None,
+            "watermark_default_enabled": False,
+            "expected_png_size": None,
+            "output_video": "FINAL_EN.mp4",
+        },
+        "VN": {
+            "profile": "nwl_tpl04",
+            "lang": "vi",
+            "channel": "Kỹ Thuật Logistics NWL",
+            "handle": "@nwl_tpl04",
+            "watermark_filename": None,
+            "watermark_default_enabled": False,
+            "expected_png_size": None,
+            "output_video": "FINAL_VN.mp4",
+        },
+    },
+    "clean": {
+        "EN": {
+            "profile": "clean",
+            "lang": "en",
+            "channel": "Clean Technical Cutaway",
+            "handle": "@clean3d",
+            "watermark_filename": None,
+            "watermark_default_enabled": False,
+            "expected_png_size": None,
+            "output_video": "FINAL_EN.mp4",
+        },
+        "VN": {
+            "profile": "clean",
+            "lang": "vi",
+            "channel": "Kỹ Thuật Cắt Lớp 3D",
+            "handle": "@clean3d",
+            "watermark_filename": None,
+            "watermark_default_enabled": False,
+            "expected_png_size": None,
+            "output_video": "FINAL_VN.mp4",
+        },
+    },
+}
+
+BRAND_PROFILE_CHOICES = ("auto", *BRAND_PROFILE_PRESETS.keys())
+GEO_FACTS_WATERMARK_FILENAMES = frozenset(
+    {
+        BRAND_PROFILES["EN"]["watermark_filename"],
+        BRAND_PROFILES["VN"]["watermark_filename"],
+    }
+)
 
 DEFAULT_WATERMARK_X = 48
 DEFAULT_WATERMARK_Y = 110
@@ -651,13 +735,58 @@ def canonical_final_video_name(lang: str) -> str:
     raise ValueError(f"Unsupported language '{lang}' (expected 'vi' or 'en')")
 
 
-def get_brand_profile(lang: str) -> dict[str, Any]:
-    """Return the locked Track 1 Geo Facts brand profile for EN or VN/vi."""
+def resolve_brand_profile_name(
+    spec: dict[str, Any] | None = None,
+    brand_profile: str | None = None,
+) -> str:
+    """Resolve brand profile preset name from explicit override or director spec metadata."""
+    if brand_profile is not None:
+        norm_profile = brand_profile.strip().lower()
+        if norm_profile and norm_profile != "auto":
+            if norm_profile not in BRAND_PROFILE_PRESETS:
+                allowed = ", ".join(sorted(BRAND_PROFILE_PRESETS))
+                raise ValueError(
+                    f"Unsupported brand_profile '{brand_profile}' (expected 'auto' or one of: {allowed})"
+                )
+            return norm_profile
+
+    if not isinstance(spec, dict):
+        return DEFAULT_BRAND_PROFILE
+
+    spec_branding = spec.get("branding") if isinstance(spec.get("branding"), dict) else {}
+    channel_en = str(spec_branding.get("channel_en") or "").strip().lower()
+    handle_en = str(spec_branding.get("handle_en") or "").strip().lower()
+    if channel_en == "zeromeridian" or handle_en == "@zeromeridian3d":
+        return "geo_facts"
+
+    template_id = str(spec.get("template_id") or "").strip().lower()
+    spec_id = str(spec.get("spec_id") or "").strip().lower()
+    style = str(spec.get("style") or "").strip().upper()
+    stage = str((spec.get("render_config") or {}).get("stage") or "").strip().lower()
+
+    if "nwl_tpl_04" in template_id or template_id.startswith("nwl_") or spec_id.startswith("nwl_"):
+        return "nwl_tpl04"
+    if (
+        style in ("CUTAWAY_XRAY", "XRAY_CUTAWAY_M4PRO")
+        or stage == "xray_cutaway_studio"
+        or spec_id.startswith(("xray_", "template_xray_"))
+    ):
+        return "xray_civilian"
+    return DEFAULT_BRAND_PROFILE
+
+
+def get_brand_profile(lang: str, profile: str = DEFAULT_BRAND_PROFILE) -> dict[str, Any]:
+    """Return the brand profile for EN or VN/vi under the requested profile preset."""
+    norm_profile = profile.strip().lower()
+    if norm_profile not in BRAND_PROFILE_PRESETS:
+        allowed = ", ".join(sorted(BRAND_PROFILE_PRESETS))
+        raise ValueError(f"Unsupported brand profile '{profile}' (expected one of: {allowed})")
+    preset = BRAND_PROFILE_PRESETS[norm_profile]
     norm = lang.strip().lower()
     if norm == "en":
-        return dict(BRAND_PROFILES["EN"])
+        return dict(preset["EN"])
     if norm in ("vi", "vn"):
-        return dict(BRAND_PROFILES["VN"])
+        return dict(preset["VN"])
     raise ValueError(f"Unsupported brand language '{lang}' (expected 'en' or 'vi'/'vn')")
 
 
@@ -1303,19 +1432,32 @@ def build_post_plan(
     watermark_opacity: float = DEFAULT_WATERMARK_OPACITY,
     watermark_position: str = DEFAULT_WATERMARK_POSITION,
     require_watermark: bool = False,
+    brand_profile: str | None = None,
+    disable_watermark: bool = False,
 ) -> dict[str, Any]:
     assert_not_gtts(tts_engine, context="build_post_plan.tts_engine")
     if abs(float(target_lufs) - TARGET_LUFS) > 0.2:
         raise ValueError(f"target_lufs must be {TARGET_LUFS}, got {target_lufs}")
     if spec.get("storage_policy") != "0pct_vps_cloud_only":
         raise ValueError("storage_policy must be 0pct_vps_cloud_only")
+    if disable_watermark and require_watermark:
+        raise ValueError("Cannot combine disable_watermark=True with require_watermark=True")
 
-    brand = get_brand_profile(lang)
+    explicit_profile = (
+        brand_profile is not None
+        and brand_profile.strip().lower() not in ("", "auto")
+    )
+    resolved_profile_name = resolve_brand_profile_name(spec, brand_profile=brand_profile)
+    brand = get_brand_profile(lang, profile=resolved_profile_name)
     spec_branding = spec.get("branding") if isinstance(spec.get("branding"), dict) else {}
     channel_key = "channel_en" if lang == "en" else "channel_vn"
     handle_key = "handle_en" if lang == "en" else "handle_vn"
-    resolved_channel = str(spec_branding.get(channel_key) or brand["channel"])
-    resolved_handle = str(spec_branding.get(handle_key) or brand["handle"])
+    if explicit_profile:
+        resolved_channel = str(brand["channel"])
+        resolved_handle = str(brand["handle"])
+    else:
+        resolved_channel = str(spec_branding.get(channel_key) or brand["channel"])
+        resolved_handle = str(spec_branding.get(handle_key) or brand["handle"])
 
     aspect = spec.get("aspect_ratio", "9:16")
     width, height = (1080, 1920) if aspect == "9:16" else (1920, 1080)
@@ -1360,21 +1502,34 @@ def build_post_plan(
     output_video = output_video_name or canonical_final_video_name(lang)
     loudnorm_filter = f"loudnorm=I={TARGET_LUFS}:TP=-1.5:LRA=7"
 
-    if require_watermark and not watermark_path:
+    effective_watermark_path = None if disable_watermark else watermark_path
+    if (
+        effective_watermark_path is not None
+        and resolved_profile_name != "geo_facts"
+        and Path(effective_watermark_path).name in GEO_FACTS_WATERMARK_FILENAMES
+    ):
+        raise ValueError(
+            f"Cross-brand watermark guard: Geo Facts watermark '{Path(effective_watermark_path).name}' "
+            f"cannot be applied to non-Geo profile '{resolved_profile_name}'. "
+            "Pass --disable-watermark or provide a matching track watermark PNG."
+        )
+
+    if require_watermark and not effective_watermark_path:
         raise ValueError(
             f"--require-watermark enabled but no watermark PNG path provided for lang='{lang}'"
         )
 
     watermark_info: dict[str, Any] = {
         "enabled": False,
+        "disabled_explicitly": bool(disable_watermark),
         "required": bool(require_watermark),
         "path": None,
         "filename": brand["watermark_filename"],
         "placement": None,
         "filter_complex": None,
     }
-    if watermark_path:
-        src_w, src_h = validate_png_file(watermark_path)
+    if effective_watermark_path:
+        src_w, src_h = validate_png_file(effective_watermark_path)
         placement = validate_watermark_placement(
             x=watermark_x,
             y=watermark_y,
@@ -1402,9 +1557,10 @@ def build_post_plan(
         )
         watermark_info = {
             "enabled": True,
+            "disabled_explicitly": False,
             "required": bool(require_watermark),
-            "path": str(watermark_path),
-            "filename": Path(watermark_path).name,
+            "path": str(effective_watermark_path),
+            "filename": Path(effective_watermark_path).name,
             "placement": placement,
             "filter_complex": wm_filter,
         }
@@ -1421,7 +1577,7 @@ def build_post_plan(
             "-i",
             f"tts_{lang}.wav",
             "-i",
-            str(watermark_path),
+            str(effective_watermark_path),
             "-filter_complex",
             filter_complex,
             "-map",
@@ -1473,6 +1629,7 @@ def build_post_plan(
 
     font_family = (spec.get("render_config") or {}).get("font_family", DEFAULT_FONT_FAMILY)
     branding_info = {
+        "profile": resolved_profile_name,
         "channel": resolved_channel,
         "handle": resolved_handle,
         "expected_watermark_filename": brand["watermark_filename"],
@@ -1530,6 +1687,12 @@ def main(argv: list[str] | None = None) -> int:
         choices=WATERMARK_POSITIONS,
         default=DEFAULT_WATERMARK_POSITION,
     )
+    parser.add_argument(
+        "--brand-profile",
+        choices=BRAND_PROFILE_CHOICES,
+        default="auto",
+    )
+    parser.add_argument("--disable-watermark", action="store_true")
     parser.add_argument("--require-watermark", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
@@ -1559,6 +1722,8 @@ def main(argv: list[str] | None = None) -> int:
         watermark_opacity=args.watermark_opacity,
         watermark_position=args.watermark_position,
         require_watermark=args.require_watermark,
+        brand_profile=args.brand_profile,
+        disable_watermark=args.disable_watermark,
     )
     ass_text = build_active_word_ass(
         spec=spec,

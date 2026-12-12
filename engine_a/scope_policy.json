@@ -1,0 +1,59 @@
+{
+  "schema_version": "1.0.0",
+  "engine_id": "engine_a_threejs_cad",
+  "upstream_reference": {
+    "repository": "https://github.com/Aaryan1524/Visualize",
+    "version": "3.2.0",
+    "license": "MIT"
+  },
+  "execution_hosts": {
+    "allowed": [
+      "mac_mini_m4_pro",
+      "github_actions_workflow_dispatch"
+    ],
+    "forbidden": [
+      "vps_control_plane",
+      "auto_cron_scheduler"
+    ]
+  },
+  "scope_lock": {
+    "allowed_domains": [
+      "xray_cutaway_civilian",
+      "container_engineering_cutaway",
+      "thermal_airflow_cross_section",
+      "mechanical_cross_section"
+    ],
+    "forbidden_series": [
+      {
+        "series_id": "incoterms_2020_11_rules",
+        "forbidden_slug_patterns": [
+          "incoterms",
+          "fob_cif",
+          "fca_exw",
+          "tpl_05"
+        ],
+        "reason": "Incoterms 2020 11-episode series does not require 3D cutaway slicing; keep linear tabletop diorama or 2D cost-and-risk handover diagrams."
+      }
+    ]
+  },
+  "clean_master_contract": {
+    "width": 1080,
+    "height": 1920,
+    "aspect_ratio": "9:16",
+    "fps": 30,
+    "zero_text": true,
+    "zero_ui_chrome": true,
+    "zero_watermark": true,
+    "zero_audio": true,
+    "kokoro_tts_disabled": true
+  },
+  "color_lock": {
+    "clayLight": "#F1F0EA",
+    "clayMid": "#D6D4CC",
+    "clayDark": "#9B9991",
+    "graphite": "#4B4E54",
+    "coldAirCyan": "#06B6D4",
+    "warmReturnOrange": "#F97316",
+    "redLoadLine": "#DC2626"
+  }
+}

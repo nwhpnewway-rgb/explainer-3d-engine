@@ -1,0 +1,25 @@
+{
+  "name": "explainer-3d-engine-a-reefer",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "Engine A (Three.js + esbuild + puppeteer-core + FFmpeg) 3D CAD cutaway renderer for 40'HC Reefer Container T-bar floor airflow (Clean Master 1080x1920 @ 30fps, 0% text/UI/audio).",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test test/sim_model.test.mjs",
+    "build": "node scripts/build.mjs",
+    "build:clean": "node scripts/build.mjs --clean-master",
+    "shoot": "node scripts/shoot.mjs",
+    "render:clean": "node scripts/render_clean_master.mjs"
+  },
+  "dependencies": {
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "puppeteer-core": "^25.19.0"
+  }
+}

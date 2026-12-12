@@ -92,6 +92,17 @@ on:
         required: false
         default: true
         type: boolean
+      brand_profile:
+        description: Brand profile preset (auto infers from spec; geo_facts = ZeroMeridian/Kinh Tuyen So 0; xray_civilian / nwl_tpl04 / clean = 0% Geo Facts watermark)
+        required: false
+        default: auto
+        type: choice
+        options:
+          - auto
+          - geo_facts
+          - xray_civilian
+          - nwl_tpl04
+          - clean
       enable_watermark:
         description: Overlay localized RGBA PNG brand watermark on FINAL_EN.mp4 and FINAL_VN.mp4 (Clean Master stays 0% watermark)
         required: false
@@ -154,6 +165,7 @@ jobs:
           SPEC_PATH: ${{ inputs.spec_path }}
           CLEAN_MASTER_PATH: ${{ inputs.clean_master_path }}
           ANCHORS_PATH: ${{ inputs.anchors_path }}
+          BRAND_PROFILE: ${{ inputs.brand_profile }}
           ENABLE_WATERMARK: ${{ inputs.enable_watermark }}
           WATERMARK_EN_FILENAME: ${{ inputs.watermark_en_filename }}
           WATERMARK_VN_FILENAME: ${{ inputs.watermark_vn_filename }}
@@ -202,13 +214,28 @@ jobs:
           langs = [tok.strip().lower() for tok in os.environ["INPUT_LANGS"].split(",") if tok.strip()]
           if set(langs) != {"en", "vi"}:
               raise SystemExit(f"Bilingual post pipeline requires both en and vi, got {langs}")
+          brand_profile = os.environ.get("BRAND_PROFILE", "auto").strip().lower() or "auto"
+          allowed_profiles = {"auto", "geo_facts", "xray_civilian", "nwl_tpl04", "clean"}
+          if brand_profile not in allowed_profiles:
+              raise SystemExit(
+                  f"Invalid brand_profile: '{brand_profile}' (allowed {sorted(allowed_profiles)})"
+              )
           if os.environ["ENABLE_WATERMARK"].lower() == "true":
               safe_png_re = re.compile(r"^[A-Za-z0-9._-]+\.png$")
+              geo_wm_names = {
+                  "watermark_zeromeridian_en_transparent.png",
+                  "watermark_kinhtuyenso0_vn_transparent.png",
+              }
               for key in ("WATERMARK_EN_FILENAME", "WATERMARK_VN_FILENAME"):
                   fname = os.environ.get(key, "")
                   if not fname or ".." in fname or not safe_png_re.fullmatch(fname):
                       raise SystemExit(
                           f"Invalid {key}: '{fname}' (must match ^[A-Za-z0-9._-]+\\.png$ with no '..')"
+                      )
+                  if brand_profile in ("xray_civilian", "nwl_tpl04", "clean") and fname in geo_wm_names:
+                      raise SystemExit(
+                          f"Cross-brand watermark violation: {key}='{fname}' cannot be applied to "
+                          f"brand_profile='{brand_profile}'; set enable_watermark=false or use a track-specific PNG"
                       )
               x = int(os.environ["WATERMARK_X"])
               y = int(os.environ["WATERMARK_Y"])
@@ -222,7 +249,7 @@ jobs:
                   raise SystemExit(f"Watermark placement out of safe zone: x={x}, y={y}, w={w}")
           print(
               f"Post policy OK: storage=0pct_vps_cloud_only, lufs={lufs}, tts={tts_engine}, "
-              f"languages={langs}, enable_watermark={os.environ['ENABLE_WATERMARK']}"
+              f"languages={langs}, brand_profile={brand_profile}, enable_watermark={os.environ['ENABLE_WATERMARK']}"
           )
           PY
 
@@ -386,6 +413,7 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
           TTS_ENGINE: ${{ inputs.tts_engine }}
           TARGET_LUFS: ${{ inputs.audio_target_lufs }}
+          BRAND_PROFILE: ${{ inputs.brand_profile }}
           ENABLE_WATERMARK: ${{ inputs.enable_watermark }}
           WATERMARK_EN_FILENAME: ${{ inputs.watermark_en_filename }}
           WATERMARK_VN_FILENAME: ${{ inputs.watermark_vn_filename }}
@@ -491,6 +519,7 @@ jobs:
 
           EN_WM_ARGS=()
           VN_WM_ARGS=()
+          EFFECTIVE_BRAND_PROFILE="${BRAND_PROFILE:-auto}"
           if [ "${ENABLE_WATERMARK}" = "true" ]; then
             WM_DIR="${WM_TMP_DIR:-${RUNNER_TEMP:-/tmp}/zeromeridian_watermarks}"
             EN_WM_ARGS=(
@@ -509,12 +538,16 @@ jobs:
               --watermark-opacity "${WATERMARK_OPACITY}"
               --require-watermark
             )
+          else
+            EN_WM_ARGS=(--disable-watermark)
+            VN_WM_ARGS=(--disable-watermark)
           fi
 
           python3 post/render_hud_sub_tts.py \
             --spec "${EFFECTIVE_SPEC_PATH}" \
             --anchors "$ANCHORS_FILE" \
             --lang en \
+            --brand-profile "${EFFECTIVE_BRAND_PROFILE}" \
             --tts-engine "$TTS_ENGINE" \
             --clean-master "$CLEAN_MASTER_PATH" \
             --output-name "${SPEC_ID}_FINAL_EN.mp4" \
@@ -527,6 +560,7 @@ jobs:
             --spec "${EFFECTIVE_SPEC_PATH}" \
             --anchors "$ANCHORS_FILE" \
             --lang vi \
+            --brand-profile "${EFFECTIVE_BRAND_PROFILE}" \
             --tts-engine "$TTS_ENGINE" \
             --clean-master "$CLEAN_MASTER_PATH" \
             --output-name "${SPEC_ID}_FINAL_VN.mp4" \
@@ -597,6 +631,7 @@ jobs:
           VOICE_EN: ${{ inputs.voice_en }}
           VOICE_VI: ${{ inputs.voice_vi }}
           TARGET_LUFS: ${{ inputs.audio_target_lufs }}
+          BRAND_PROFILE: ${{ inputs.brand_profile }}
           ENABLE_WATERMARK: ${{ inputs.enable_watermark }}
           WATERMARK_EN_FILENAME: ${{ inputs.watermark_en_filename }}
           WATERMARK_VN_FILENAME: ${{ inputs.watermark_vn_filename }}
@@ -611,6 +646,7 @@ jobs:
           set -euo pipefail
           EN_WM_ARGS=()
           VN_WM_ARGS=()
+          EFFECTIVE_BRAND_PROFILE="${BRAND_PROFILE:-auto}"
           if [ "${ENABLE_WATERMARK}" = "true" ]; then
             WM_DIR="${WM_TMP_DIR:-${RUNNER_TEMP:-/tmp}/zeromeridian_watermarks}"
             EN_WM_ARGS=(
@@ -629,12 +665,16 @@ jobs:
               --watermark-opacity "${WATERMARK_OPACITY}"
               --require-watermark
             )
+          else
+            EN_WM_ARGS=(--disable-watermark)
+            VN_WM_ARGS=(--disable-watermark)
           fi
 
           python3 post/render_hud_sub_tts.py \
             --spec "$SPEC_PATH" \
             --anchors "$ANCHORS_FILE" \
             --lang en \
+            --brand-profile "${EFFECTIVE_BRAND_PROFILE}" \
             --tts-engine "$TTS_ENGINE" \
             --voice "$VOICE_EN" \
             --clean-master "$CLEAN_MASTER_PATH" \
@@ -647,6 +687,7 @@ jobs:
             --spec "$SPEC_PATH" \
             --anchors "$ANCHORS_FILE" \
             --lang vi \
+            --brand-profile "${EFFECTIVE_BRAND_PROFILE}" \
             --tts-engine "$TTS_ENGINE" \
             --voice "$VOICE_VI" \
             --clean-master "$CLEAN_MASTER_PATH" \
