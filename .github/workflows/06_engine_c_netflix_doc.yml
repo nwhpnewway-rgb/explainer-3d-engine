@@ -1,0 +1,145 @@
+name: 06 Engine C Netflix-Style Documentary ($0 Clean-Room Build)
+
+on:
+  workflow_dispatch:
+    inputs:
+      spec_path:
+        description: Relative path to Engine C doc_storyboard.json (defaults to sample storyboard)
+        required: false
+        default: ""
+        type: string
+      generate_sfx:
+        description: Synthesize procedural 16-bit PCM WAV micro-SFX cues
+        required: false
+        default: true
+        type: boolean
+      enable_sfx_kit:
+        description: Cache and SHA-256 verify pinned wyzowl/sfx-kit v1.0.0 (CC0-1.0) in runner temp
+        required: false
+        default: false
+        type: boolean
+      storage_policy:
+        description: Must remain cloud-only (0% VPS media storage)
+        required: true
+        default: 0pct_vps_cloud_only
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  engine-c-netflix-doc:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12 (Engine C pure-stdlib runtime)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Enforce cloud-only policy, zero symlinks, and safe spec_path
+        env:
+          INPUT_SPEC_PATH: ${{ inputs.spec_path }}
+          INPUT_STORAGE: ${{ inputs.storage_policy }}
+        run: |
+          set -euo pipefail
+          if [ "${INPUT_STORAGE}" != "0pct_vps_cloud_only" ]; then
+            echo "Invalid storage_policy: ${INPUT_STORAGE}"
+            exit 1
+          fi
+          SYMLINKS="$(find . -not -path './.git/*' -type l)"
+          if [ -n "${SYMLINKS}" ]; then
+            echo "Forbidden symlinks detected:"
+            echo "${SYMLINKS}"
+            exit 1
+          fi
+          if [ -n "${INPUT_SPEC_PATH}" ]; then
+            case "${INPUT_SPEC_PATH}" in
+              /*|*..*)
+                echo "Unsafe spec_path (must be relative without '..'): ${INPUT_SPEC_PATH}"
+                exit 1
+                ;;
+            esac
+          fi
+          echo "Engine C policy OK: storage=${INPUT_STORAGE}, 0 symlinks"
+
+      - name: Cache wyzowl/sfx-kit v1.0.0 (CC0-1.0, pinned commit)
+        if: ${{ inputs.enable_sfx_kit }}
+        id: cache-wyzowl-sfx-kit
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/wyzowl-sfx-kit-92780e7ab0cdfb557497a988089c47f46e8c7412
+          key: wyzowl-sfx-kit-${{ runner.os }}-92780e7ab0cdfb557497a988089c47f46e8c7412
+
+      - name: Fetch and SHA-256 verify wyzowl/sfx-kit v1.0.0 into runner cache
+        if: ${{ inputs.enable_sfx_kit }}
+        env:
+          SFX_KIT_CACHE_DIR: ${{ runner.temp }}/wyzowl-sfx-kit-92780e7ab0cdfb557497a988089c47f46e8c7412
+        run: |
+          set -euo pipefail
+          if [ -f "engine_blueprint/sfx_kit/wyzowl_sfx.py" ]; then
+            SFX_CLI="engine_blueprint/sfx_kit/wyzowl_sfx.py"
+          else
+            SFX_CLI="sfx_kit/wyzowl_sfx.py"
+          fi
+          python3 "${SFX_CLI}" fetch \
+            --cache-dir "${SFX_KIT_CACHE_DIR}" \
+            --verify-all \
+            --json
+          echo "WYZOWL_SFX_KIT_DIR=${SFX_KIT_CACHE_DIR}" >> "${GITHUB_ENV}"
+
+      - name: Validate storyboard via spec_validator.py and compile offline HTML5 + micro-SFX
+        env:
+          INPUT_SPEC_PATH: ${{ inputs.spec_path }}
+          INPUT_GEN_SFX: ${{ inputs.generate_sfx }}
+        run: |
+          set -euo pipefail
+          if [ -f "engine_blueprint/engine_c_doc/spec_validator.py" ]; then
+            ENGINE_C_DIR="engine_blueprint/engine_c_doc"
+          else
+            ENGINE_C_DIR="engine_c_doc"
+          fi
+
+          SPEC_FILE="${INPUT_SPEC_PATH:-${ENGINE_C_DIR}/examples/sample_doc_storyboard.json}"
+          mkdir -p out/engine_c_doc
+
+          python3 "${ENGINE_C_DIR}/spec_validator.py" \
+            --spec "${SPEC_FILE}" \
+            --json | tee out/engine_c_doc/spec_validation.json
+
+          EXTRA_ARGS=()
+          if [ "${INPUT_GEN_SFX}" != "true" ]; then
+            EXTRA_ARGS+=("--no-sfx")
+          fi
+          if [ -n "${WYZOWL_SFX_KIT_DIR:-}" ]; then
+            EXTRA_ARGS+=("--sfx-kit-dir" "${WYZOWL_SFX_KIT_DIR}")
+          fi
+
+          python3 "${ENGINE_C_DIR}/build_doc_html.py" \
+            --spec "${SPEC_FILE}" \
+            --out-dir out/engine_c_doc \
+            "${EXTRA_ARGS[@]}" | tee out/engine_c_doc/compile_summary.json
+
+          test -f out/engine_c_doc/index.html
+          test -f out/engine_c_doc/render_manifest.json
+
+          POST_SYMLINKS="$(find out/engine_c_doc -type l)"
+          if [ -n "${POST_SYMLINKS}" ]; then
+            echo "Forbidden symlinks detected in build output:"
+            echo "${POST_SYMLINKS}"
+            exit 1
+          fi
+
+      - name: Upload Engine C documentary bundle and micro-SFX artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-c-netflix-doc-bundle
+          path: |
+            out/engine_c_doc/spec_validation.json
+            out/engine_c_doc/compile_summary.json
+            out/engine_c_doc/index.html
+            out/engine_c_doc/render_manifest.json
+            out/engine_c_doc/sfx/*.wav
+          retention-days: 3

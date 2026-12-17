@@ -1,0 +1,269 @@
+name: 05 Engine B Procedural 3D Shorts (MIT Clean Extraction)
+
+on:
+  workflow_dispatch:
+    inputs:
+      style:
+        description: Engine B procedural style to validate and render
+        required: true
+        default: zach-d-films
+        type: choice
+        options:
+          - zach-d-films
+          - breakdown
+          - map-route
+          - graph
+      spec_path:
+        description: Relative path to Engine B JSON spec file (optional in dry_run smoke mode)
+        required: false
+        default: ""
+        type: string
+      storage_policy:
+        description: Must remain cloud-only (0% VPS media storage)
+        required: true
+        default: 0pct_vps_cloud_only
+        type: string
+      stills_timestamps:
+        description: Comma-separated timestamps (seconds) for quick QA stills capture in live mode
+        required: false
+        default: "1.0,3.5"
+        type: string
+      upload_to_drive:
+        description: Upload rendered clean video to DRIVE_RENDERS_CLEAN_FOLDER_ID when dry_run=false
+        required: false
+        default: false
+        type: boolean
+      dry_run:
+        description: Validate spec and emit dry-run render plan without installing Chromium
+        required: false
+        default: true
+        type: boolean
+      enable_sfx_kit:
+        description: Cache and SHA-256 verify pinned wyzowl/sfx-kit v1.0.0 (CC0-1.0) in runner temp for live renders
+        required: false
+        default: true
+        type: boolean
+
+jobs:
+  engine-b-procedural-shorts:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22 (Engine B runtime)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Python 3.12 (Engine B validator & builders)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Enforce cloud-only policy, zero symlinks, and input sanitization
+        env:
+          INPUT_STYLE: ${{ inputs.style }}
+          INPUT_SPEC_PATH: ${{ inputs.spec_path }}
+          INPUT_STORAGE: ${{ inputs.storage_policy }}
+        run: |
+          set -euo pipefail
+          if [ "${INPUT_STORAGE}" != "0pct_vps_cloud_only" ]; then
+            echo "Invalid storage_policy: ${INPUT_STORAGE}"
+            exit 1
+          fi
+          SYMLINKS="$(find engine_b -type l 2>/dev/null || true)"
+          if [ -n "${SYMLINKS}" ]; then
+            echo "Forbidden symlinks in engine_b:"
+            echo "${SYMLINKS}"
+            exit 1
+          fi
+          if [ -n "${INPUT_SPEC_PATH}" ]; then
+            case "${INPUT_SPEC_PATH}" in
+              /*|*..*)
+                echo "Unsafe spec_path (must be relative without '..'): ${INPUT_SPEC_PATH}"
+                exit 1
+                ;;
+            esac
+          fi
+          echo "Engine B policy OK: style=${INPUT_STYLE}, storage=${INPUT_STORAGE}"
+
+      - name: Run Engine B JS syntax check and spec validation
+        env:
+          INPUT_STYLE: ${{ inputs.style }}
+          INPUT_SPEC_PATH: ${{ inputs.spec_path }}
+        run: |
+          set -euo pipefail
+          mkdir -p out/engine_b
+          node --check engine_b/styles/zach_d_films/engine/render.mjs
+          for js in engine_b/styles/zach_d_films/engine/src/*.js; do
+            node --check "${js}"
+          done
+
+          if [ -n "${INPUT_SPEC_PATH}" ]; then
+            python3 engine_b/spec_validator.py \
+              --spec "${INPUT_SPEC_PATH}" \
+              --style "${INPUT_STYLE}" \
+              --json | tee out/engine_b/spec_validation.json
+          else
+            python3 - <<'PY'
+          import json, os, pathlib
+          style = os.environ["INPUT_STYLE"]
+          samples = {
+              "zach-d-films": {
+                  "style": "zach-d-films",
+                  "duration_sec": 12.0,
+                  "shots": [{"name": "hook", "start": 0.0, "end": 6.0}, {"name": "payoff", "start": 6.0, "end": 12.0}],
+                  "captions": [{"start": 0.2, "text": "Could steel stop"}, {"start": 2.0, "text": "this impact?"}],
+              },
+              "breakdown": {
+                  "style": "breakdown",
+                  "title": "Device",
+                  "subtitle": "Exploded view",
+                  "accent": "#F08A5D",
+                  "labels": [
+                      ["Cover glass", "0.6 mm"],
+                      ["OLED panel", "120 Hz"],
+                      ["Frame", "grade 5"],
+                      ["Logic board", "3 nm"],
+                      ["Battery", "3582 mAh"],
+                      ["Back glass", "matte"],
+                  ],
+              },
+              "map-route": {
+                  "style": "map-route",
+                  "destination": "Harbor Depot",
+                  "minutes": 9,
+                  "distance": 2.8,
+                  "unit": "km",
+                  "places": ["North Quay", "Elm Park", "Market Hall", "West Gate", "Canal"],
+                  "accent": "#2f7cf6",
+              },
+              "graph": {
+                  "style": "graph",
+                  "label": "Throughput",
+                  "values": [10, 24, 52, 96],
+                  "labels": ["Q1", "Q2", "Q3", "Q4"],
+                  "accent": "#2563EB",
+              },
+          }
+          p = pathlib.Path("out/engine_b/smoke_spec.json")
+          p.write_text(json.dumps(samples[style], indent=2), encoding="utf-8")
+          PY
+            python3 engine_b/spec_validator.py \
+              --spec out/engine_b/smoke_spec.json \
+              --style "${INPUT_STYLE}" \
+              --json | tee out/engine_b/spec_validation.json
+          fi
+
+      - name: Emit Engine B dry-run render plan
+        if: ${{ inputs.dry_run }}
+        env:
+          INPUT_STYLE: ${{ inputs.style }}
+          INPUT_SPEC_PATH: ${{ inputs.spec_path }}
+        run: |
+          set -euo pipefail
+          SPEC_FILE="${INPUT_SPEC_PATH:-out/engine_b/smoke_spec.json}"
+          case "${INPUT_STYLE}" in
+            zach-d-films)
+              node engine_b/styles/zach_d_films/engine/render.mjs --dry-run | tee out/engine_b/render_plan.json
+              ;;
+            breakdown)
+              python3 engine_b/styles/breakdown/build.py "${SPEC_FILE}" --dry-run | tee out/engine_b/render_plan.json
+              ;;
+            map-route)
+              python3 engine_b/styles/map_route/build.py "${SPEC_FILE}" --dry-run | tee out/engine_b/render_plan.json
+              ;;
+            graph)
+              python3 engine_b/styles/graph/build.py "${SPEC_FILE}" --dry-run | tee out/engine_b/render_plan.json
+              ;;
+          esac
+
+      - name: Cache wyzowl/sfx-kit v1.0.0 (CC0-1.0, pinned commit)
+        if: ${{ !inputs.dry_run && inputs.enable_sfx_kit }}
+        id: cache-wyzowl-sfx-kit
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/wyzowl-sfx-kit-92780e7ab0cdfb557497a988089c47f46e8c7412
+          key: wyzowl-sfx-kit-${{ runner.os }}-92780e7ab0cdfb557497a988089c47f46e8c7412
+
+      - name: Fetch and SHA-256 verify wyzowl/sfx-kit v1.0.0 into runner cache
+        if: ${{ !inputs.dry_run && inputs.enable_sfx_kit }}
+        env:
+          SFX_KIT_CACHE_DIR: ${{ runner.temp }}/wyzowl-sfx-kit-92780e7ab0cdfb557497a988089c47f46e8c7412
+        run: |
+          set -euo pipefail
+          python3 sfx_kit/wyzowl_sfx.py fetch \
+            --cache-dir "${SFX_KIT_CACHE_DIR}" \
+            --verify-all \
+            --json
+          echo "WYZOWL_SFX_KIT_DIR=${SFX_KIT_CACHE_DIR}" >> "${GITHUB_ENV}"
+
+      - name: Install Engine B Node packages, Playwright Chromium, FFmpeg, and rclone (live mode)
+        if: ${{ !inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg rclone >/dev/null
+          cd engine_b
+          npm install --no-audit --no-fund
+          npx playwright install --with-deps chromium
+
+      - name: Render Engine B output with SwiftShader WebGL (live mode)
+        if: ${{ !inputs.dry_run }}
+        env:
+          GL: swiftshader
+          INPUT_STYLE: ${{ inputs.style }}
+          INPUT_SPEC_PATH: ${{ inputs.spec_path }}
+          INPUT_STILLS: ${{ inputs.stills_timestamps }}
+        run: |
+          set -euo pipefail
+          SPEC_FILE="${INPUT_SPEC_PATH:-out/engine_b/smoke_spec.json}"
+          case "${INPUT_STYLE}" in
+            zach-d-films)
+              node engine_b/styles/zach_d_films/engine/render.mjs stills "${INPUT_STILLS}" out/engine_b/stills
+              node engine_b/styles/zach_d_films/engine/render.mjs video out/engine_b/zach_d_films_clean.mp4 30
+              ;;
+            breakdown)
+              python3 engine_b/styles/breakdown/build.py "${SPEC_FILE}" --snap "${INPUT_STILLS}"
+              python3 engine_b/styles/breakdown/build.py "${SPEC_FILE}"
+              ;;
+            map-route)
+              python3 engine_b/styles/map_route/build.py "${SPEC_FILE}" --snap "${INPUT_STILLS}"
+              python3 engine_b/styles/map_route/build.py "${SPEC_FILE}"
+              ;;
+            graph)
+              python3 engine_b/styles/graph/build.py "${SPEC_FILE}" --snap "${INPUT_STILLS}"
+              python3 engine_b/styles/graph/build.py "${SPEC_FILE}"
+              ;;
+          esac
+
+      - name: Upload clean render to DRIVE_RENDERS_CLEAN_FOLDER_ID (live mode)
+        if: ${{ !inputs.dry_run && inputs.upload_to_drive }}
+        env:
+          RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
+          RCLONE_REMOTE_NAME: ${{ vars.RCLONE_REMOTE_NAME || 'gdrive' }}
+          DRIVE_RENDERS_CLEAN_FOLDER_ID: ${{ vars.DRIVE_RENDERS_CLEAN_FOLDER_ID || secrets.DRIVE_RENDERS_CLEAN_FOLDER_ID }}
+        run: |
+          set -euo pipefail
+          for mp4 in out/engine_b/*.mp4; do
+            if [ -f "${mp4}" ]; then
+              python3 cloud/drive_sync.py upload-file --folder-role clean --local "${mp4}"
+            fi
+          done
+
+      - name: Cleanup ephemeral rclone configs
+        if: always()
+        run: rm -rf "${RUNNER_TEMP:-/tmp}"/rclone_cfg_*
+
+      - name: Upload Engine B validation & render artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-b-${{ inputs.style }}
+          path: |
+            out/engine_b/spec_validation.json
+            out/engine_b/render_plan.json
+            out/engine_b/stills/*.png
+            out/engine_b/*.mp4
+            out/engine_b/*.sheet.jpg
+          retention-days: 3

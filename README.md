@@ -30,6 +30,9 @@ Public-ready 3D & 2.5D procedural rendering and localized post-production engine
    - `03_post_hud_tts.yml`: Bilingual export (`<spec_id>_FINAL_EN.mp4` + `<spec_id>_FINAL_VN.mp4`) with `Be Vietnam Pro` Active-Word subtitles, localized RGBA PNG brand watermark overlay, 2-pass `-14.1 LUFS` neural TTS, and verified upload to `DRIVE_PRODUCTS_FINAL_FOLDER_ID`.
 5. **GPU T4 Fallback (`notebooks/render_gpu_fallback.ipynb`)**:
    - Colab Free / Kaggle Free CUDA Cycles PBR & optional `.glb` asset generation hook.
+6. **Pinned CC0-1.0 SFX Kit (`sfx_kit/wyzowl_sfx.py`)**:
+   - Integrates `wyzowl/sfx-kit` v1.0.0 (`CC0-1.0`, commit `92780e7ab0cdfb557497a988089c47f46e8c7412`) across Engine A (`post/render_hud_sub_tts.py`), Engine B (`engine_b/kit/anim.py`), and Engine C (`engine_c_doc/audio_sfx.py` & `build_doc_html.py`) with `0%` `.wav` binaries committed to git.
+   - Cached ephemerally on GitHub Actions via `actions/cache@v4` keyed on `wyzowl-sfx-kit-${{ runner.os }}-92780e7ab0cdfb557497a988089c47f46e8c7412`, with fail-closed SHA-256 verification of the tarball, `sounds.json`, and resolved `.wav` files, exact `sync.at / rate` placement (`adelay` / `atrim`), `under_voiceover_db` gain ducking, `"On top of speech"` non-fatal warnings, and `aresample=48000` sample-rate normalization preserving `-14.1` / `-16.0 LUFS` loudness graphs.
 
 ## Track 1 Geo Facts Branding & Safe-Zone Watermark Defaults
 

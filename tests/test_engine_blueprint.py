@@ -33,6 +33,8 @@ ALLOWED_WORKFLOWS = (
     "02_render_3d_matrix.yml",
     "03_post_hud_tts.yml",
     "04_engine_a_reefer_poc.yml",
+    "05_engine_b_procedural_shorts.yml",
+    "06_engine_c_netflix_doc.yml",
 )
 
 BINARY_EXTENSIONS = {

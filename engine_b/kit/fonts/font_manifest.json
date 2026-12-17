@@ -1,0 +1,19 @@
+{
+  "schema_version": "1.0.0",
+  "binary_fonts_committed": false,
+  "reason": "engine_blueprint enforces 0% binary media files in git; web fonts resolve via npm packages or local system/OS font installs on Mac mini M4 Pro and GitHub Actions runners.",
+  "npm_font_packages": {
+    "@fontsource/montserrat": "5.1.0"
+  },
+  "recommended_system_or_web_stacks": {
+    "display_captions": "'Cap', 'Montserrat', 'Be Vietnam Pro', system-ui, sans-serif",
+    "ui_sans": "'Inter', 'Be Vietnam Pro', system-ui, -apple-system, sans-serif",
+    "display_tight": "'Inter Tight', 'Inter', 'Be Vietnam Pro', system-ui, sans-serif",
+    "technical_mono": "'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace"
+  },
+  "ofl_notices": [
+    "OFL-inter.txt",
+    "OFL-intertight.txt",
+    "OFL-jetbrainsmono.txt"
+  ]
+}

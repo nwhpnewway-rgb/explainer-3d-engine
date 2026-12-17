@@ -138,6 +138,11 @@ on:
         required: false
         default: "0.80"
         type: string
+      enable_sfx_kit:
+        description: Cache and SHA-256 verify pinned wyzowl/sfx-kit v1.0.0 (CC0-1.0) in runner temp for live post-production
+        required: false
+        default: true
+        type: boolean
 
 jobs:
   post-hud-tts:
@@ -272,6 +277,26 @@ jobs:
           sudo fc-cache -fv >/dev/null
           fc-list | grep -i "Be Vietnam Pro" | head -n 5
           python3 -m pip install --no-cache-dir edge-tts
+
+      - name: Cache wyzowl/sfx-kit v1.0.0 (CC0-1.0, pinned commit)
+        if: ${{ !inputs.dry_run && inputs.enable_sfx_kit }}
+        id: cache-wyzowl-sfx-kit
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/wyzowl-sfx-kit-92780e7ab0cdfb557497a988089c47f46e8c7412
+          key: wyzowl-sfx-kit-${{ runner.os }}-92780e7ab0cdfb557497a988089c47f46e8c7412
+
+      - name: Fetch and SHA-256 verify wyzowl/sfx-kit v1.0.0 into runner cache
+        if: ${{ !inputs.dry_run && inputs.enable_sfx_kit }}
+        env:
+          SFX_KIT_CACHE_DIR: ${{ runner.temp }}/wyzowl-sfx-kit-92780e7ab0cdfb557497a988089c47f46e8c7412
+        run: |
+          set -euo pipefail
+          python3 sfx_kit/wyzowl_sfx.py fetch \
+            --cache-dir "${SFX_KIT_CACHE_DIR}" \
+            --verify-all \
+            --json
+          echo "WYZOWL_SFX_KIT_DIR=${SFX_KIT_CACHE_DIR}" >> "${GITHUB_ENV}"
 
       - name: Fetch director spec and Clean Master from Drive (live mode)
         if: ${{ !inputs.dry_run }}
@@ -543,6 +568,11 @@ jobs:
             VN_WM_ARGS=(--disable-watermark)
           fi
 
+          SFX_KIT_ARGS=()
+          if [ -n "${WYZOWL_SFX_KIT_DIR:-}" ]; then
+            SFX_KIT_ARGS=(--sfx-kit-dir "${WYZOWL_SFX_KIT_DIR}")
+          fi
+
           python3 post/render_hud_sub_tts.py \
             --spec "${EFFECTIVE_SPEC_PATH}" \
             --anchors "$ANCHORS_FILE" \
@@ -554,6 +584,7 @@ jobs:
             --target-lufs "$TARGET_LUFS" \
             --out-dir out/post/en \
             "${EN_WM_ARGS[@]}" \
+            "${SFX_KIT_ARGS[@]}" \
             --dry-run
 
           python3 post/render_hud_sub_tts.py \
@@ -567,6 +598,7 @@ jobs:
             --target-lufs "$TARGET_LUFS" \
             --out-dir out/post/vi \
             "${VN_WM_ARGS[@]}" \
+            "${SFX_KIT_ARGS[@]}" \
             --dry-run
 
           python3 - <<'PY'
@@ -670,6 +702,11 @@ jobs:
             VN_WM_ARGS=(--disable-watermark)
           fi
 
+          SFX_KIT_ARGS=()
+          if [ -n "${WYZOWL_SFX_KIT_DIR:-}" ]; then
+            SFX_KIT_ARGS=(--sfx-kit-dir "${WYZOWL_SFX_KIT_DIR}")
+          fi
+
           python3 post/render_hud_sub_tts.py \
             --spec "$SPEC_PATH" \
             --anchors "$ANCHORS_FILE" \
@@ -681,7 +718,8 @@ jobs:
             --output-name "${SPEC_ID}_FINAL_EN.mp4" \
             --target-lufs "$TARGET_LUFS" \
             --out-dir out/post/en \
-            "${EN_WM_ARGS[@]}"
+            "${EN_WM_ARGS[@]}" \
+            "${SFX_KIT_ARGS[@]}"
 
           python3 post/render_hud_sub_tts.py \
             --spec "$SPEC_PATH" \
@@ -694,7 +732,8 @@ jobs:
             --output-name "${SPEC_ID}_FINAL_VN.mp4" \
             --target-lufs "$TARGET_LUFS" \
             --out-dir out/post/vi \
-            "${VN_WM_ARGS[@]}"
+            "${VN_WM_ARGS[@]}" \
+            "${SFX_KIT_ARGS[@]}"
 
           python3 cloud/drive_sync.py upload-file \
             --folder-role final \

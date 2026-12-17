@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import struct
 import subprocess
 import sys
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -1169,6 +1171,100 @@ def verify_rendered_video(
     }
 
 
+def _load_sfx_kit_module():
+    """Import sibling `sfx_kit.wyzowl_sfx` lazily for standalone or root execution."""
+    if __package__ and __package__.startswith("engine_blueprint."):
+        from engine_blueprint.sfx_kit import wyzowl_sfx
+
+        return wyzowl_sfx
+    bp_root = _THIS_DIR.parent
+    if str(bp_root) not in sys.path:
+        sys.path.append(str(bp_root))
+    from sfx_kit import wyzowl_sfx
+
+    return wyzowl_sfx
+
+
+def extract_spec_sfx_kit_cues(spec: dict[str, Any]) -> list[dict[str, Any]]:
+    """Collect optional `wyzowl/sfx-kit` cues from top-level spec and per-act definitions."""
+    cues: list[dict[str, Any]] = []
+    for raw in spec.get("sfx_kit_cues") or []:
+        if not isinstance(raw, dict):
+            raise ValueError("spec.sfx_kit_cues entries must be JSON objects")
+        cues.append(dict(raw))
+
+    for act in spec.get("acts") or []:
+        if not isinstance(act, dict):
+            continue
+        act_start = float(act.get("start_sec", 0.0))
+        for raw in act.get("sfx_kit_cues") or []:
+            if not isinstance(raw, dict):
+                raise ValueError(f"act '{act.get('name')}' sfx_kit_cues entries must be JSON objects")
+            entry = dict(raw)
+            if "t_event" not in entry and "offset_sec" in entry:
+                entry["t_event"] = round(act_start + float(entry["offset_sec"]), 6)
+            entry.setdefault("act", act.get("name"))
+            cues.append(entry)
+    return cues
+
+
+def _resolve_sfx_kit_dir(sfx_kit_dir: str | Path | None) -> Path | None:
+    if sfx_kit_dir is not None and str(sfx_kit_dir).strip():
+        return Path(sfx_kit_dir)
+    env_dir = os.environ.get("WYZOWL_SFX_KIT_DIR", "").strip()
+    return Path(env_dir) if env_dir else None
+
+
+def plan_post_sfx_kit_cues(
+    cues: Sequence[dict[str, Any]],
+    sfx_kit_dir: str | Path,
+    *,
+    start_input_index: int,
+    verify_manifest_sha256: bool = True,
+) -> tuple[list[Any], dict[str, Any]]:
+    """Resolve, SHA-256 verify, and plan FFmpeg filter chains for wyzowl/sfx-kit cues."""
+    sfx_mod = _load_sfx_kit_module()
+    catalog = sfx_mod.SfxKitCatalog.from_dir(
+        sfx_kit_dir,
+        verify_manifest_sha256=verify_manifest_sha256,
+    )
+    planned: list[Any] = []
+    warnings: list[str] = []
+    for idx, cue in enumerate(cues):
+        sound_id = cue.get("sound_id")
+        if not isinstance(sound_id, str) or not sound_id.strip():
+            raise ValueError(f"sfx_kit_cues[{idx}] missing valid 'sound_id'")
+        if "t_event" not in cue:
+            raise ValueError(f"sfx_kit_cues[{idx}] missing required 't_event'")
+        planned_cue = catalog.plan_cue(
+            sound_id,
+            t_event=float(cue["t_event"]),
+            input_index=start_input_index + idx,
+            output_pad=f"[sfx_kit_{idx}]",
+            rate=float(cue.get("rate", 1.0)),
+            overlaps_voiceover=bool(cue.get("overlaps_voiceover", False)),
+            extra_gain_db=float(cue.get("extra_gain_db", 0.0)),
+            trim_end_sec=(
+                float(cue["trim_end_sec"])
+                if cue.get("trim_end_sec") is not None
+                else None
+            ),
+            verify_sha256=True,
+        )
+        planned.append(planned_cue)
+        warnings.extend(planned_cue.warnings)
+
+    metadata = {
+        "enabled": True,
+        "kit": sfx_mod.get_pin_metadata(),
+        "cache_dir": str(Path(sfx_kit_dir)),
+        "cue_count": len(planned),
+        "cues": [c.to_dict() for c in planned],
+        "warnings": warnings,
+    }
+    return planned, metadata
+
+
 def _mix_voice_and_bgm(
     voice_wav: Path,
     bgm_audio: Path,
@@ -1200,6 +1296,60 @@ def _mix_voice_and_bgm(
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if proc.returncode != 0:
         raise RuntimeError(f"FFmpeg voice+BGM mix failed: {proc.stderr.strip()}")
+    return out_mix_wav
+
+
+def _mix_voice_bgm_and_sfx_kit(
+    voice_wav: Path,
+    out_mix_wav: Path,
+    *,
+    bgm_audio: Path | None = None,
+    bgm_volume: float = 0.12,
+    planned_sfx_cues: Sequence[Any] = (),
+) -> Path:
+    """Mix TTS voice, optional ducked BGM, and verified wyzowl/sfx-kit cues prior to 2-pass -14.1 LUFS."""
+    if not planned_sfx_cues:
+        if bgm_audio is not None:
+            return _mix_voice_and_bgm(voice_wav, bgm_audio, out_mix_wav, bgm_volume=bgm_volume)
+        return voice_wav
+
+    cmd: list[str] = ["ffmpeg", "-y", "-i", str(voice_wav)]
+    chains: list[str] = ["[0:a]aresample=48000[vo]"]
+    mix_pads: list[str] = ["[vo]"]
+
+    if bgm_audio is not None:
+        cmd.extend(["-stream_loop", "-1", "-i", str(bgm_audio)])
+        chains.append(f"[1:a]aresample=48000,volume={bgm_volume:.3f}[bgm]")
+        mix_pads.append("[bgm]")
+
+    for cue in planned_sfx_cues:
+        if cue.wav_path is None:
+            raise ValueError(f"Planned SFX cue '{cue.sound_id}' missing resolved wav_path")
+        cmd.extend(["-i", str(cue.wav_path)])
+        chains.append(cue.filter_chain)
+        mix_pads.append(cue.output_pad)
+
+    chains.append(
+        f"{''.join(mix_pads)}amix=inputs={len(mix_pads)}:duration=first:dropout_transition=2:normalize=0[mix]"
+    )
+    cmd.extend(
+        [
+            "-filter_complex",
+            ";".join(chains),
+            "-map",
+            "[mix]",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            "-c:a",
+            "pcm_s16le",
+            str(out_mix_wav),
+        ]
+    )
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(f"FFmpeg voice+BGM+SFX mix failed: {proc.stderr.strip()}")
     return out_mix_wav
 
 
@@ -1242,6 +1392,9 @@ def execute_live_post(
     bgm_volume: float = 0.12,
     fonts_dir: Path | None = None,
     output_video_path: Path | None = None,
+    sfx_kit_dir: str | Path | None = None,
+    sfx_kit_cues: Sequence[dict[str, Any]] | None = None,
+    verify_sfx_manifest_sha256: bool = True,
 ) -> dict[str, Any]:
     """Execute live bilingual post-production: neural TTS + WordBoundary ASS + Safe-Zone WM + 2-pass -14.1 LUFS."""
     assert_not_gtts(tts_engine, context="execute_live_post.tts_engine")
@@ -1276,14 +1429,40 @@ def execute_live_post(
         video_padded_sec = round((audio_dur_sec - video_dur_sec) + 0.35, 3)
         video_prefix = f"tpad=stop_mode=clone:stop_duration={video_padded_sec:.3f},"
 
-    # 2. Optional voice + BGM/SFX mix, followed by Pass-1 loudnorm analysis
+    # 2. Optional voice + BGM + wyzowl/sfx-kit mix, followed by Pass-1 loudnorm analysis
+    raw_sfx_cues = (
+        list(sfx_kit_cues)
+        if sfx_kit_cues is not None
+        else extract_spec_sfx_kit_cues(spec)
+    )
+    resolved_sfx_dir = _resolve_sfx_kit_dir(sfx_kit_dir)
+    live_sfx_meta: dict[str, Any] | None = None
+    live_planned_sfx: list[Any] = []
+    if raw_sfx_cues:
+        if resolved_sfx_dir is None:
+            raise ValueError(
+                "sfx_kit_cues specified for live post-production but no --sfx-kit-dir "
+                "or WYZOWL_SFX_KIT_DIR was provided"
+            )
+        mix_start_idx = 2 if bgm_audio is not None else 1
+        live_planned_sfx, live_sfx_meta = plan_post_sfx_kit_cues(
+            raw_sfx_cues,
+            resolved_sfx_dir,
+            start_input_index=mix_start_idx,
+            verify_manifest_sha256=verify_sfx_manifest_sha256,
+        )
+
     with tempfile.TemporaryDirectory(prefix=f"post_mix_{lang}_") as tmp:
         mix_wav = voice_wav
-        if bgm_audio is not None:
-            if not bgm_audio.is_file():
-                raise FileNotFoundError(f"BGM/SFX audio file not found: {bgm_audio}")
-            mix_wav = _mix_voice_and_bgm(
-                voice_wav, bgm_audio, Path(tmp) / f"mix_{lang}.wav", bgm_volume=bgm_volume
+        if bgm_audio is not None and not bgm_audio.is_file():
+            raise FileNotFoundError(f"BGM/SFX audio file not found: {bgm_audio}")
+        if bgm_audio is not None or live_planned_sfx:
+            mix_wav = _mix_voice_bgm_and_sfx_kit(
+                voice_wav,
+                Path(tmp) / f"mix_{lang}.wav",
+                bgm_audio=bgm_audio,
+                bgm_volume=bgm_volume,
+                planned_sfx_cues=live_planned_sfx,
             )
 
         pass1_stats = measure_loudnorm_stats(mix_wav, target_lufs=TARGET_LUFS)
@@ -1402,7 +1581,7 @@ def execute_live_post(
         target_lufs=TARGET_LUFS,
     )
     verify_path = out_dir / f"post_verification_{lang}.json"
-    verify_payload = {
+    verify_payload: dict[str, Any] = {
         "schema_version": "1.0.0",
         "spec_id": spec.get("spec_id"),
         "lang": lang,
@@ -1413,6 +1592,8 @@ def execute_live_post(
         "loudnorm_pass2_filter": two_pass_loudnorm,
         "verification": verification,
     }
+    if live_sfx_meta is not None:
+        verify_payload["sfx_kit"] = live_sfx_meta
     verify_path.write_text(json.dumps(verify_payload, ensure_ascii=False, indent=2), encoding="utf-8")
     return verify_payload
 
@@ -1434,6 +1615,9 @@ def build_post_plan(
     require_watermark: bool = False,
     brand_profile: str | None = None,
     disable_watermark: bool = False,
+    sfx_kit_dir: str | Path | None = None,
+    sfx_kit_cues: Sequence[dict[str, Any]] | None = None,
+    verify_sfx_manifest_sha256: bool = True,
 ) -> dict[str, Any]:
     assert_not_gtts(tts_engine, context="build_post_plan.tts_engine")
     if abs(float(target_lufs) - TARGET_LUFS) > 0.2:
@@ -1528,6 +1712,45 @@ def build_post_plan(
         "placement": None,
         "filter_complex": None,
     }
+    raw_sfx_cues = (
+        list(sfx_kit_cues)
+        if sfx_kit_cues is not None
+        else extract_spec_sfx_kit_cues(spec)
+    )
+    resolved_sfx_dir = _resolve_sfx_kit_dir(sfx_kit_dir)
+    planned_sfx: list[Any] = []
+    sfx_kit_meta: dict[str, Any] | None = None
+    if raw_sfx_cues:
+        if resolved_sfx_dir is None:
+            raise ValueError(
+                "sfx_kit_cues specified in spec but no --sfx-kit-dir or WYZOWL_SFX_KIT_DIR provided"
+            )
+        sfx_start_idx = 3 if effective_watermark_path else 2
+        planned_sfx, sfx_kit_meta = plan_post_sfx_kit_cues(
+            raw_sfx_cues,
+            resolved_sfx_dir,
+            start_input_index=sfx_start_idx,
+            verify_manifest_sha256=verify_sfx_manifest_sha256,
+        )
+
+    def _build_audio_filter_and_inputs() -> tuple[str, list[str]]:
+        if not planned_sfx:
+            return f"[1:a]{loudnorm_filter}[aout]", []
+        extra_inputs: list[str] = []
+        audio_chains = ["[1:a]aresample=48000[vo]"]
+        pads = ["[vo]"]
+        for cue in planned_sfx:
+            extra_inputs.extend(["-i", str(cue.wav_path)])
+            audio_chains.append(cue.filter_chain)
+            pads.append(cue.output_pad)
+        audio_chains.append(
+            f"{''.join(pads)}amix=inputs={len(pads)}:duration=first:dropout_transition=2:normalize=0[premaster]"
+        )
+        audio_chains.append(f"[premaster]{loudnorm_filter}[aout]")
+        return ";".join(audio_chains), extra_inputs
+
+    audio_graph, sfx_extra_inputs = _build_audio_filter_and_inputs()
+
     if effective_watermark_path:
         src_w, src_h = validate_png_file(effective_watermark_path)
         placement = validate_watermark_placement(
@@ -1567,7 +1790,7 @@ def build_post_plan(
         filter_complex = (
             f"[0:v]ass=subtitles_{lang}.ass[vsub];"
             f"{wm_filter};"
-            f"[1:a]{loudnorm_filter}[aout]"
+            f"{audio_graph}"
         )
         ffmpeg_cmd = [
             "ffmpeg",
@@ -1578,6 +1801,7 @@ def build_post_plan(
             f"tts_{lang}.wav",
             "-i",
             str(effective_watermark_path),
+            *sfx_extra_inputs,
             "-filter_complex",
             filter_complex,
             "-map",
@@ -1606,8 +1830,9 @@ def build_post_plan(
             clean_master,
             "-i",
             f"tts_{lang}.wav",
+            *sfx_extra_inputs,
             "-filter_complex",
-            f"[0:v]ass=subtitles_{lang}.ass[vout];[1:a]{loudnorm_filter}[aout]",
+            f"[0:v]ass=subtitles_{lang}.ass[vout];{audio_graph}",
             "-map",
             "[vout]",
             "-map",
@@ -1637,7 +1862,7 @@ def build_post_plan(
         "palette": dict(BRAND_PALETTE),
     }
 
-    return {
+    plan_doc: dict[str, Any] = {
         "schema_version": "1.0.0",
         "spec_id": spec.get("spec_id"),
         "lang": lang,
@@ -1657,6 +1882,9 @@ def build_post_plan(
         "hud_overlays": hud_overlays,
         "ffmpeg_command": ffmpeg_cmd,
     }
+    if sfx_kit_meta is not None:
+        plan_doc["sfx_kit"] = sfx_kit_meta
+    return plan_doc
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1674,6 +1902,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--external-wav", required=False, type=Path, default=None)
     parser.add_argument("--bgm-audio", required=False, type=Path, default=None)
     parser.add_argument("--bgm-volume", type=float, default=0.12)
+    parser.add_argument("--sfx-kit-dir", required=False, type=Path, default=None)
     parser.add_argument("--fonts-dir", required=False, type=Path, default=None)
     parser.add_argument("--target-lufs", type=float, default=TARGET_LUFS)
     parser.add_argument("--watermark-en", required=False, type=Path, default=None)
@@ -1724,6 +1953,7 @@ def main(argv: list[str] | None = None) -> int:
         require_watermark=args.require_watermark,
         brand_profile=args.brand_profile,
         disable_watermark=args.disable_watermark,
+        sfx_kit_dir=args.sfx_kit_dir,
     )
     ass_text = build_active_word_ass(
         spec=spec,
@@ -1756,6 +1986,7 @@ def main(argv: list[str] | None = None) -> int:
             bgm_audio=args.bgm_audio,
             bgm_volume=args.bgm_volume,
             fonts_dir=args.fonts_dir,
+            sfx_kit_dir=args.sfx_kit_dir,
         )
 
     payload: dict[str, Any] = {

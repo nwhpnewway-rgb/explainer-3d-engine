@@ -1,0 +1,20 @@
+{
+  "name": "explainer-3d-engine-b-shorts",
+  "version": "1.0.0",
+  "private": true,
+  "license": "MIT",
+  "description": "Engine B clean procedural 3D & motion-graphics 9:16 shorts renderer (zach-d-films, breakdown, map-route, graph) for Mac mini M4 Pro and GitHub Actions workflow_dispatch execution (0% VPS install/render, 0% symlinks).",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "check": "node --check styles/zach_d_films/engine/render.mjs",
+    "dry-run:zach": "node styles/zach_d_films/engine/render.mjs --dry-run"
+  },
+  "dependencies": {
+    "@fontsource/montserrat": "5.1.0",
+    "gsap": "^3.12.5",
+    "playwright": "1.49.1",
+    "three": "0.169.0"
+  }
+}

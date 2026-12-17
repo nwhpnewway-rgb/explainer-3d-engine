@@ -1,0 +1,19 @@
+{
+  "name": "explainer-3d-qa-web-wcag",
+  "version": "1.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "Free-forever WCAG 2.1 pixel-contrast auditor and multi-viewport Playwright QA runner for 2.5D parallax & static web products (CI / Mac mini M4 Pro execution only; 0% paid image APIs, 0% VPS install).",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/wcag_contrast_core.test.mjs",
+    "check": "node --check wcag_contrast_core.mjs && node --check qa_capture.mjs"
+  },
+  "dependencies": {
+    "playwright": "^1.52.0",
+    "sharp": "^0.35.6"
+  }
+}

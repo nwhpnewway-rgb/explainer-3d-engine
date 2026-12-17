@@ -1,0 +1,159 @@
+{
+  "schema_version": "engine_c_netflix_doc_v1",
+  "project_id": "phantom-harbor-archive-01",
+  "title": "The Phantom Harbor Archive",
+  "aspect": "16:9",
+  "fps": 30,
+  "audio": {
+    "voice_engine": "vieneu_tts",
+    "copyrighted_bgm": false,
+    "target_lufs": -16.0
+  },
+  "chapters": [
+    {
+      "id": "ch01_corridor_trace",
+      "module": "red_string_map",
+      "duration_sec": 8.0,
+      "headline": "Three Port Logs, One Missing Window",
+      "subheadline": "Reconstructing the 1998 coastal freight relay from public archival manifests.",
+      "route_label": "COASTAL RELAY CORRIDOR // ARCHIVE RECONSTRUCTION",
+      "pins": [
+        {
+          "label": "NORTH PIER",
+          "x": 180,
+          "y": 400,
+          "note": "DEPART 00:12 UTC"
+        },
+        {
+          "label": "CHANNEL BEACON 7",
+          "x": 520,
+          "y": 210,
+          "note": "SIGNAL GAP 42 MIN"
+        },
+        {
+          "label": "EAST ARCHIVE DOCK",
+          "x": 840,
+          "y": 330,
+          "note": "LOGGED 03:40 UTC"
+        }
+      ],
+      "sfx": [
+        {
+          "name": "map_pin_ping",
+          "offset_sec": 0.6
+        },
+        {
+          "name": "sub_boom",
+          "offset_sec": 4.2
+        }
+      ]
+    },
+    {
+      "id": "ch02_ledger_audit",
+      "module": "dossier_stamp",
+      "duration_sec": 7.5,
+      "headline": "The Altered Cold-Storage Ledger",
+      "document_id": "ARC-1998-042",
+      "classification": "PUBLIC ARCHIVE EXTRACT // AUDITED",
+      "stamp_text": "VERIFIED",
+      "summary": "Independent review of carbon-copy customs receipts exposed two conflicting arrival stamps.",
+      "highlights": [
+        "Copy A recorded gate clearance at 02:58 with intact seal number 4401.",
+        "Copy B listed an unlogged inspection delay of forty-two minutes."
+      ],
+      "sfx": [
+        {
+          "name": "paper_flip",
+          "offset_sec": 0.4
+        },
+        {
+          "name": "stamp_thud",
+          "offset_sec": 4.0
+        }
+      ]
+    },
+    {
+      "id": "ch03_gate_surveillance",
+      "module": "cctv_35mm",
+      "duration_sec": 7.0,
+      "headline": "Gate Four Timecode Drift",
+      "camera_id": "CAM-04",
+      "location": "WEST WAREHOUSE CHECKPOINT",
+      "timestamp_label": "1998-11-04",
+      "telemetry": "35MM ARCHIVE // MONO SYNC // NO THERMAL",
+      "summary": "Clock drift on the analog tape deck shifted every checkpoint entry ahead by exactly thirty-nine minutes.",
+      "sfx": [
+        {
+          "name": "cctv_click",
+          "offset_sec": 0.25
+        }
+      ]
+    },
+    {
+      "id": "ch04_evidence_board",
+      "module": "polaroid_board",
+      "duration_sec": 8.5,
+      "headline": "Connecting Four Independent Exhibits",
+      "summary": "Cross-checking mechanical clock logs against harbor weather records resolved the mystery without conjecture.",
+      "cards": [
+        {
+          "title": "Exhibit A",
+          "caption": "Analog deck quartz oscillator drifted under cold fog.",
+          "tag": "EXH-01",
+          "date": "1998-11-04"
+        },
+        {
+          "title": "Exhibit B",
+          "caption": "Tide gauge confirmed normal transit speed through channel.",
+          "tag": "EXH-02",
+          "date": "1998-11-04"
+        },
+        {
+          "title": "Exhibit C",
+          "caption": "Carbon ledger copy B matched corrected UTC timestamp.",
+          "tag": "EXH-03",
+          "date": "1998-11-05"
+        },
+        {
+          "title": "Exhibit D",
+          "caption": "Harbor master signed calibration repair work order.",
+          "tag": "EXH-04",
+          "date": "1998-11-06"
+        }
+      ],
+      "sfx": [
+        {
+          "name": "typewriter_tick",
+          "offset_sec": 0.8
+        },
+        {
+          "name": "paper_flip",
+          "offset_sec": 3.5
+        }
+      ]
+    },
+    {
+      "id": "ch05_final_verdict",
+      "module": "verdict_seal",
+      "duration_sec": 6.5,
+      "headline": "A Calibration Drift, Not a Vanishing",
+      "seal_text": "CASE CLOSED",
+      "summary": "Once all four logs were aligned to standard UTC, the phantom forty-two-minute gap disappeared completely.",
+      "takeaways": [
+        "Analog CCTV timecode drift caused the apparent schedule anomaly.",
+        "Tide and customs archives corroborated continuous transit with zero missing cargo.",
+        "Evidence-first auditing solved the mystery purely from documented records."
+      ],
+      "sfx": [
+        {
+          "name": "stamp_thud",
+          "offset_sec": 2.4
+        },
+        {
+          "name": "sub_boom",
+          "offset_sec": 2.5
+        }
+      ]
+    }
+  ]
+}
