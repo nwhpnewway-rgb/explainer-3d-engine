@@ -25,9 +25,48 @@ import sys
 from pathlib import Path
 from typing import Any
 
-SUPPORTED_STYLES = ("zach-d-films", "breakdown", "map-route", "graph")
+SUPPORTED_STYLES = (
+    "zach-d-films",
+    "breakdown",
+    "map-route",
+    "graph",
+    "vox",
+    "vox_paper_collage",
+    "stick-figure",
+    "stick_figure_experimental",
+    "anthropic",
+    "anthropic_locked_horizon",
+)
+
+FORBIDDEN_IP_STYLES = (
+    "kurzgesagt",
+    "ps2",
+    "sims",
+    "roblox",
+    "minecraft",
+)
+
+ALLOWED_ASPECTS: dict[str, tuple[int, int]] = {
+    "9:16": (1080, 1920),
+    "16:9": (1920, 1080),
+}
+
+MAC_MINI_GPU_ROUTE = "MAC_MINI_M4_PRO_GPU"
 
 HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+SHIPPING_LINE_PATTERNS = [
+    re.compile(r"\b(?:Maersk|CMA\s+CGM|COSCO|Hapag[\s-]?Lloyd|Evergreen\s+Marine|Yang\s+Ming|ZIM\s+Integrated)\b", re.IGNORECASE),
+    re.compile(r"\bMSC\s+(?:Mediterranean|Shipping|Container|Line)\b", re.IGNORECASE),
+]
+
+FORBIDDEN_ACTIVE_TTS_RE = re.compile(
+    r"\b(?:gtts|google[\s_-]*tts|elevenlabs|kokoro[\s._-]*(?:onnx|model|tts)|"
+    r"sherpa[\s._-]*onnx|parakeet[\s._-]*(?:asr|model|onnx))\b",
+    re.IGNORECASE,
+)
+
+NEGATIVE_POLICY_NOTE_RE = re.compile(r"\b(?:do\s+not|never|0%|zero|forbid|no)\b", re.IGNORECASE)
 
 SECRET_PATTERNS = [
     re.compile(r"\b" + prefix + r"[A-Za-z0-9_-]{8,}\b")
@@ -50,7 +89,7 @@ NWL_VESSEL_PATTERNS = [
 ]
 
 PERSONAL_EMAIL_RE = re.compile(
-    r"[A-Za-z0-9._%+-]+@(?:gmail|yahoo|hotmail|outlook)\.com\b",
+    r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@(?:gmail|yahoo|hotmail|outlook)\.com\b",
     re.IGNORECASE,
 )
 
@@ -60,7 +99,7 @@ DRIVE_URL_RE = re.compile(
 
 DRIVE_ID_TOKEN_RE = re.compile(
     r"(?<![A-Za-z0-9_-])1(?=[A-Za-z0-9_-]{31,43}(?![A-Za-z0-9_-]))"
-    r"(?=.*[A-Z])(?=.*[a-z])(?=.*\d)[A-Za-z0-9_-]{32,43}"
+    r"(?=[A-Za-z0-9_-]*[A-Z])(?=[A-Za-z0-9_-]*[a-z])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{32,43}"
 )
 
 
@@ -115,6 +154,12 @@ def check_opsec(spec: dict[str, Any]) -> list[str]:
             if pat.search(text):
                 errors.append(f"OPSEC NWL vessel/IMO/MMSI identifier detected at {loc}")
                 break
+        for pat in SHIPPING_LINE_PATTERNS:
+            if pat.search(text):
+                errors.append(f"OPSEC shipping line name detected at {loc}")
+                break
+        if FORBIDDEN_ACTIVE_TTS_RE.search(text) and not NEGATIVE_POLICY_NOTE_RE.search(text):
+            errors.append(f"OPSEC forbidden TTS/ASR runtime detected at {loc}")
         if PERSONAL_EMAIL_RE.search(text):
             errors.append(f"OPSEC personal email detected at {loc}")
         if DRIVE_URL_RE.search(text) or DRIVE_ID_TOKEN_RE.search(text):
@@ -268,35 +313,164 @@ def _validate_zach_d_films(spec: dict[str, Any]) -> list[str]:
     return errors
 
 
-def _validate_sfx_kit_cues(spec: dict[str, Any]) -> list[str]:
-    """Validate optional `sfx_kit` cues (wyzowl/sfx-kit v1.0.0) across all Engine B styles."""
-    sfx_kit = spec.get("sfx_kit")
-    if sfx_kit is None:
-        return []
+def _validate_aspect_and_resolution(spec: dict[str, Any]) -> list[str]:
+    """Validate declarative native aspect (`9:16` or `16:9`) and matching resolution (NO crop)."""
     errors: list[str] = []
-    if not isinstance(sfx_kit, list):
-        return ["sfx_kit: must be a list of cue objects when provided"]
-    for idx, cue in enumerate(sfx_kit):
-        if not isinstance(cue, dict):
-            errors.append(f"sfx_kit[{idx}]: must be a JSON object")
+    raw_aspect = spec.get("aspect") if "aspect" in spec else spec.get("aspect_ratio")
+    if raw_aspect is not None:
+        if not isinstance(raw_aspect, str) or raw_aspect.strip() not in ALLOWED_ASPECTS:
+            errors.append(
+                f"aspect: must be one of {tuple(ALLOWED_ASPECTS.keys())} (got {raw_aspect!r})"
+            )
+            return errors
+        w, h = ALLOWED_ASPECTS[raw_aspect.strip()]
+        raw_res = spec.get("resolution")
+        if raw_res is not None:
+            expected = f"{w}x{h}"
+            if not isinstance(raw_res, str) or raw_res.strip().lower() != expected:
+                errors.append(
+                    f"resolution: must match native aspect '{raw_aspect.strip()}' ({expected}), "
+                    f"got {raw_res!r} (never crop 16:9 to 9:16)"
+                )
+    return errors
+
+
+def _validate_beats_list(spec: dict[str, Any], style_label: str) -> list[str]:
+    errors: list[str] = []
+    beats = spec.get("beats")
+    dur = spec.get("duration_sec")
+    if not isinstance(beats, list) or len(beats) == 0:
+        return [f"{style_label}: 'beats' must be a non-empty list"]
+    for idx, beat in enumerate(beats):
+        if not isinstance(beat, dict):
+            errors.append(f"{style_label}: beats[{idx}] must be an object")
             continue
-        sound_id = cue.get("sound_id")
-        if not isinstance(sound_id, str) or not sound_id.strip():
-            errors.append(f"sfx_kit[{idx}].sound_id must be a non-empty string")
-        t_event = cue.get("t_event")
-        if not _is_number(t_event) or float(t_event) < 0.0:
-            errors.append(f"sfx_kit[{idx}].t_event must be a finite number >= 0")
-        if "rate" in cue and cue["rate"] is not None:
-            if not _is_number(cue["rate"]) or float(cue["rate"]) <= 0.0:
-                errors.append(f"sfx_kit[{idx}].rate must be a finite number > 0")
-        if "overlaps_voiceover" in cue and not isinstance(cue["overlaps_voiceover"], bool):
-            errors.append(f"sfx_kit[{idx}].overlaps_voiceover must be a boolean")
-        if "extra_gain_db" in cue and cue["extra_gain_db"] is not None:
-            if not _is_number(cue["extra_gain_db"]) or not (-30.0 <= float(cue["extra_gain_db"]) <= 12.0):
-                errors.append(f"sfx_kit[{idx}].extra_gain_db must be in [-30.0, 12.0]")
-        if "trim_end_sec" in cue and cue["trim_end_sec"] is not None:
-            if not _is_number(cue["trim_end_sec"]) or float(cue["trim_end_sec"]) <= 0.0:
-                errors.append(f"sfx_kit[{idx}].trim_end_sec must be a finite number > 0")
+        start = beat.get("start")
+        end = beat.get("end")
+        if not _is_number(start) or float(start) < 0.0:
+            errors.append(f"{style_label}: beats[{idx}].start must be >= 0")
+        if not _is_number(end) or (_is_number(start) and float(end) <= float(start)):
+            errors.append(f"{style_label}: beats[{idx}].end must be > start")
+        if _is_number(dur) and _is_number(end) and float(end) > float(dur) + 1e-6:
+            errors.append(f"{style_label}: beats[{idx}].end exceeds duration_sec")
+        visual = beat.get("visual")
+        if not isinstance(visual, str) or not visual.strip():
+            errors.append(f"{style_label}: beats[{idx}].visual must be a non-empty string")
+    return errors
+
+
+def _validate_vox(spec: dict[str, Any]) -> list[str]:
+    errors: list[str] = []
+    has_beats = isinstance(spec.get("beats"), list)
+    has_title = "title" in spec
+    if not has_beats and not has_title:
+        errors.append("vox: must include either 'title' (1-2 lines) or 'beats' + 'narration_en'")
+    if has_title:
+        title = spec.get("title")
+        if not isinstance(title, list) or not (1 <= len(title) <= 2) or not all(isinstance(x, str) and x.strip() for x in title):
+            errors.append("vox: 'title' must be a list of 1..2 non-empty strings")
+        highlight = spec.get("highlight")
+        if isinstance(highlight, str) and highlight and isinstance(title, list):
+            if not any(highlight in str(line) for line in title):
+                errors.append("vox: 'highlight' must appear verbatim in one of the 'title' lines")
+    if has_beats:
+        errors.extend(_validate_beats_list(spec, "vox"))
+        narr = spec.get("narration_en")
+        if not isinstance(narr, str) or not narr.strip():
+            errors.append("vox: 'narration_en' must be a non-empty string when using beats")
+    for color_key in ("accent", "line"):
+        val = spec.get(color_key)
+        if val is not None and (not isinstance(val, str) or not HEX_COLOR_RE.fullmatch(val)):
+            errors.append(f"vox: '{color_key}' must be a 6-digit hex color")
+    return errors
+
+
+def _validate_stick_figure(spec: dict[str, Any]) -> list[str]:
+    errors: list[str] = []
+    duration_sec = spec.get("duration_sec")
+    if duration_sec is not None and (not _is_number(duration_sec) or not (0 < float(duration_sec) <= 90.0)):
+        errors.append("stick-figure: 'duration_sec' must be a finite number in (0, 90]")
+
+    if isinstance(spec.get("beats"), list):
+        errors.extend(_validate_beats_list(spec, "stick-figure"))
+        narr = spec.get("narration_en")
+        if not isinstance(narr, str) or not narr.strip():
+            errors.append("stick-figure: 'narration_en' must be a non-empty string")
+    elif isinstance(spec.get("shots"), list):
+        if len(spec["shots"]) == 0:
+            errors.append("stick-figure: 'shots' must be non-empty")
+    else:
+        errors.append("stick-figure: must include 'beats' or 'shots'")
+
+    # Enforce 0% local Kokoro / Parakeet model downloads (allow explicit negative notes like 'do NOT download ...')
+    tts_engine = str(spec.get("tts_engine") or "").strip().lower()
+    if any(tok in tts_engine for tok in ("kokoro", "parakeet", "gtts", "elevenlabs")):
+        errors.append(
+            f"stick-figure: forbidden TTS/ASR engine {tts_engine!r} (use OmniVoice / edge-tts EN 0.95x)"
+        )
+
+    # Enforce experimental lane isolation from locked 4-Mascot Gouache series
+    brand_profile = str(spec.get("brand_profile") or "").strip().lower()
+    if "gouache" in brand_profile or "4_mascot" in brand_profile or "8_templates" in brand_profile:
+        errors.append(
+            "stick-figure: experimental lane must stay strictly isolated from locked 4-Mascot Gouache series"
+        )
+    return errors
+
+
+def _validate_anthropic(spec: dict[str, Any]) -> list[str]:
+    errors: list[str] = []
+    engine_route = str(spec.get("engine_route") or "").strip()
+    if engine_route != MAC_MINI_GPU_ROUTE:
+        errors.append(
+            f"anthropic: requires engine_route='{MAC_MINI_GPU_ROUTE}' (got {engine_route!r}); "
+            "heavy procedural shaders are strictly forbidden on GHA CPU-only runners"
+        )
+
+    has_beats = isinstance(spec.get("beats"), list)
+    has_worlds = isinstance(spec.get("worlds"), list)
+    if not has_beats and not has_worlds:
+        errors.append("anthropic: must include 'beats' or 'worlds' (2..10 world names)")
+    if has_beats:
+        errors.extend(_validate_beats_list(spec, "anthropic"))
+    if has_worlds:
+        worlds = spec["worlds"]
+        if not (2 <= len(worlds) <= 10) or not all(isinstance(w, str) and w.strip() for w in worlds):
+            errors.append("anthropic: 'worlds' must be a list of 2..10 non-empty world names")
+    return errors
+
+
+def _validate_sfx_kit_cues(spec: dict[str, Any]) -> list[str]:
+    """Validate optional `sfx_kit` / `sfx_kit_cues` (wyzowl/sfx-kit v1.0.0) across all Engine B styles."""
+    errors: list[str] = []
+    for field_name in ("sfx_kit", "sfx_kit_cues"):
+        sfx_kit = spec.get(field_name)
+        if sfx_kit is None:
+            continue
+        if not isinstance(sfx_kit, list):
+            errors.append(f"{field_name}: must be a list of cue objects when provided")
+            continue
+        for idx, cue in enumerate(sfx_kit):
+            if not isinstance(cue, dict):
+                errors.append(f"{field_name}[{idx}]: must be a JSON object")
+                continue
+            sound_id = cue.get("sound_id")
+            if not isinstance(sound_id, str) or not sound_id.strip():
+                errors.append(f"{field_name}[{idx}].sound_id must be a non-empty string")
+            t_event = cue.get("t_event")
+            if not _is_number(t_event) or float(t_event) < 0.0:
+                errors.append(f"{field_name}[{idx}].t_event must be a finite number >= 0")
+            if "rate" in cue and cue["rate"] is not None:
+                if not _is_number(cue["rate"]) or float(cue["rate"]) <= 0.0:
+                    errors.append(f"{field_name}[{idx}].rate must be a finite number > 0")
+            if "overlaps_voiceover" in cue and not isinstance(cue["overlaps_voiceover"], bool):
+                errors.append(f"{field_name}[{idx}].overlaps_voiceover must be a boolean")
+            if "extra_gain_db" in cue and cue["extra_gain_db"] is not None:
+                if not _is_number(cue["extra_gain_db"]) or not (-30.0 <= float(cue["extra_gain_db"]) <= 12.0):
+                    errors.append(f"{field_name}[{idx}].extra_gain_db must be in [-30.0, 12.0]")
+            if "trim_end_sec" in cue and cue["trim_end_sec"] is not None:
+                if not _is_number(cue["trim_end_sec"]) or float(cue["trim_end_sec"]) <= 0.0:
+                    errors.append(f"{field_name}[{idx}].trim_end_sec must be a finite number > 0")
     return errors
 
 
@@ -305,6 +479,12 @@ _STYLE_VALIDATORS = {
     "map-route": _validate_map_route,
     "graph": _validate_graph,
     "zach-d-films": _validate_zach_d_films,
+    "vox": _validate_vox,
+    "vox_paper_collage": _validate_vox,
+    "stick-figure": _validate_stick_figure,
+    "stick_figure_experimental": _validate_stick_figure,
+    "anthropic": _validate_anthropic,
+    "anthropic_locked_horizon": _validate_anthropic,
 }
 
 
@@ -322,13 +502,19 @@ def validate_engine_b_spec(
         return {"ok": False, "style": style, "errors": [*errors, "spec root must be a JSON object"]}
 
     resolved_style = (style or spec.get("style") or "").strip()
-    if resolved_style not in _STYLE_VALIDATORS:
+    norm_lower = resolved_style.lstrip("/").lower()
+    if norm_lower in FORBIDDEN_IP_STYLES or any(f in norm_lower for f in FORBIDDEN_IP_STYLES):
+        errors.append(
+            f"Forbidden IP style {resolved_style!r}: styles {FORBIDDEN_IP_STYLES} are permanently excluded."
+        )
+    elif resolved_style not in _STYLE_VALIDATORS:
         errors.append(
             f"Unsupported or missing 'style': {resolved_style!r}. Expected one of: {', '.join(SUPPORTED_STYLES)}"
         )
     else:
         errors.extend(_STYLE_VALIDATORS[resolved_style](spec))
 
+    errors.extend(_validate_aspect_and_resolution(spec))
     errors.extend(_validate_sfx_kit_cues(spec))
     errors.extend(check_opsec(spec))
     return {

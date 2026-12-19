@@ -8,7 +8,12 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildDirectorHtml } from "../src/director_shell.mjs";
-import { REEFER_CONSTANTS, assertScopeAllowed, exportMetricsSsot } from "../src/sim_model.mjs";
+import {
+  REEFER_CONSTANTS,
+  assertScopeAllowed,
+  exportMetricsSsot,
+  resolveAspectCanvas,
+} from "../src/sim_model.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ENGINE_A_ROOT = resolve(HERE, "..");
@@ -28,6 +33,12 @@ function parseArgs(argv) {
     else if (a === "--studio") opts.cleanMaster = false;
     else if (a === "--dry-run") opts.dryRun = true;
     else if (a === "--spec-id") opts.specId = argv[++i];
+    else if (a === "--aspect") {
+      const resolved = resolveAspectCanvas(argv[++i]);
+      opts.aspect = resolved.aspect;
+      opts.width = resolved.width;
+      opts.height = resolved.height;
+    }
     else if (a === "--width") opts.width = Number(argv[++i]);
     else if (a === "--height") opts.height = Number(argv[++i]);
     else if (a === "--out") opts.out = resolve(argv[++i]);

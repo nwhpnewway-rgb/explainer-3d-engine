@@ -1,0 +1,87 @@
+{
+  "spec_id": "demo_02_vox_planes_avoid_tibet_20s",
+  "demo_order": 2,
+  "engine_route": "GHA_PUBLIC_MATRIX",
+  "style": "vox_paper_collage",
+  "upstream_ref": "artemnovitckii/claude-animation-skills@e225238a715e5533c0c8f1579eb159a2b849760a:skills/vox",
+  "style_bible_ref": "STYLE_BIBLE_MAP_LIGHT_VOX.VIDEO.md",
+  "aspect": "9:16",
+  "resolution": "1080x1920",
+  "fps": 30,
+  "duration_sec": 20.0,
+  "outputs": [
+    "clean_master_zero_text",
+    "en_burned_sub"
+  ],
+  "target_channels": [
+    "ZeroMeridian EN",
+    "Kinh Tuyen So 0 VN",
+    "NWL Route"
+  ],
+  "brand_profile": "zeromeridian_en",
+  "narration_en": "Most long-haul flights detour around Tibet instead of cutting straight across. The plateau averages above 4,500 meters, leaving almost no safe margin to drop to 3,000 meters if cabin pressure fails. Few diversion runways sit inside the mountains, so red flight arcs bend cleanly around the edge.",
+  "beats": [
+    {
+      "id": "b1",
+      "start": 0.0,
+      "end": 4.0,
+      "camera": "overhead_desk_settle",
+      "visual": "Folded paper world map unfolds; stop-motion halftone plateau pops upward."
+    },
+    {
+      "id": "b2",
+      "start": 4.0,
+      "end": 10.0,
+      "camera": "angled_macro_push",
+      "visual": "Highlighter yellow strip marks plateau zone; 4,500 m cutout slab lifts clearly."
+    },
+    {
+      "id": "b3",
+      "start": 10.0,
+      "end": 16.0,
+      "camera": "track_red_yarn",
+      "visual": "Red yarn route bends sharply north and south around the pop-up mountain wall."
+    },
+    {
+      "id": "b4",
+      "start": 16.0,
+      "end": 20.0,
+      "camera": "hold_wide_editorial",
+      "visual": "Clean paper collage hold for direct visual comparison against demo_01 MAP_LIGHT."
+    }
+  ],
+  "sfx_kit_cues": [
+    {
+      "sound_id": "foley-paper-slide",
+      "t_event": 0.5,
+      "overlaps_voiceover": true
+    },
+    {
+      "sound_id": "writing-highlighter",
+      "t_event": 4.2,
+      "overlaps_voiceover": true
+    },
+    {
+      "sound_id": "pop-small-in",
+      "t_event": 6.8,
+      "overlaps_voiceover": true
+    },
+    {
+      "sound_id": "swish-medium",
+      "t_event": 10.5,
+      "overlaps_voiceover": true
+    },
+    {
+      "sound_id": "impact-light-firm",
+      "t_event": 16.0,
+      "overlaps_voiceover": true
+    }
+  ],
+  "opsec": {
+    "clean_master_zero_text": true,
+    "opsec_no_vessel_names": true,
+    "no_gore": true,
+    "cc0_audio_only": true,
+    "storage_policy": "0pct_vps_cloud_only"
+  }
+}

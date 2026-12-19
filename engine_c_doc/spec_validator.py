@@ -89,7 +89,7 @@ _VESSEL_ID_PATTERNS = [
 ]
 
 _PERSONAL_EMAIL_RE = re.compile(
-    r"[A-Za-z0-9._%+-]+@(?:gmail|yahoo|hotmail|outlook)\.com\b",
+    r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@(?:gmail|yahoo|hotmail|outlook)\.com\b",
     re.IGNORECASE,
 )
 
@@ -99,7 +99,7 @@ _DRIVE_URL_RE = re.compile(
 
 _DRIVE_ID_TOKEN_RE = re.compile(
     r"(?<![A-Za-z0-9_-])1(?=[A-Za-z0-9_-]{31,43}(?![A-Za-z0-9_-]))"
-    r"(?=.*[A-Z])(?=.*[a-z])(?=.*\d)[A-Za-z0-9_-]{32,43}"
+    r"(?=[A-Za-z0-9_-]*[A-Z])(?=[A-Za-z0-9_-]*[a-z])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{32,43}"
 )
 
 

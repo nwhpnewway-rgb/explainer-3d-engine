@@ -128,13 +128,30 @@ export function createStaticServer(
 
 async function main() {
   const args = process.argv.slice(2);
-  if (args.includes('--dry-run') || args.includes('-h') || args.includes('--help')) {
+  let aspect = '9:16';
+  const filteredArgs = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--aspect' && i + 1 < args.length) {
+      aspect = args[++i];
+    } else {
+      filteredArgs.push(args[i]);
+    }
+  }
+  if (aspect !== '9:16' && aspect !== '16:9') {
+    throw new Error(`Unsupported aspect '${aspect}'. Expected '9:16' or '16:9' (never crop 16:9 to 9:16).`);
+  }
+  const viewport = aspect === '16:9' ? { width: 1280, height: 720 } : { width: 720, height: 1280 };
+  const targetCanvas = aspect === '16:9' ? { width: 1920, height: 1080 } : { width: 1080, height: 1920 };
+
+  if (filteredArgs.includes('--dry-run') || filteredArgs.includes('-h') || filteredArgs.includes('--help')) {
     const manifest = {
       style: 'zach-d-films',
       mode: 'dry_run',
+      aspect,
       engineRoot: ENGINE_ROOT,
       nodeModulesRoot: DEFAULT_NODE_MODULES_ROOT,
-      viewport: { width: 720, height: 1280 },
+      viewport,
+      targetCanvas,
       glMode: process.env.GL === 'swiftshader' ? 'swiftshader' : 'gpu',
       symlinksAllowed: false,
     };
@@ -142,7 +159,7 @@ async function main() {
     return;
   }
 
-  const [mode, a, b, c, d] = args;
+  const [mode, a, b, c, d] = filteredArgs;
   if (!mode || !a) {
     throw new Error(
       'Usage: node render.mjs [--dry-run | stills <t1,t2> <out_dir> | video <out.mp4> [fps] [from] [to]]'
@@ -177,16 +194,16 @@ async function main() {
   });
 
   try {
-    const page = await browser.newPage({ viewport: { width: 720, height: 1280 } });
+    const page = await browser.newPage({ viewport });
     page.on('console', (m) => {
       if (m.type() === 'error' || m.type() === 'warning') console.log('[page]', m.text());
     });
     page.on('pageerror', (err) => console.log('[pageerror]', err.message));
 
-    await page.goto(`http://127.0.0.1:${port}/index.html?render=1`);
+    await page.goto(`http://127.0.0.1:${port}/index.html?render=1&aspect=${encodeURIComponent(aspect)}`);
     await page.waitForFunction(() => window.renderAt && window.ready);
     await page.evaluate(() => window.ready);
-    const shot = () => page.screenshot({ clip: { x: 0, y: 0, width: 720, height: 1280 }, type: 'png' });
+    const shot = () => page.screenshot({ clip: { x: 0, y: 0, width: viewport.width, height: viewport.height }, type: 'png' });
 
     if (mode === 'stills') {
       if (!b) throw new Error('stills mode requires <out_dir>');

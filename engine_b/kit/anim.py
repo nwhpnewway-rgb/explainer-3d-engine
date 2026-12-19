@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Shared pure-stdlib helpers for Engine B procedural short templates.
 
-Refactored from artemnovitckii/claude-animation-skills@53f914f7c694b4d4db707e34ebf9af5b3fc18814
+Refactored from artemnovitckii/claude-animation-skills@e225238a715e5533c0c8f1579eb159a2b849760a
 to operate with zero symlinks, zero hardlink fallback hacks, and zero local VPS installs.
 All runtime JS packages (three, gsap, playwright, @fontsource/montserrat) resolve directly
 from engine_blueprint/engine_b/node_modules/ on Mac mini M4 Pro or GitHub Actions runners.
+
+Supports native declarative `aspect: "9:16" | "16:9"` (`1080x1920` or `1920x1080`, never cropping
+`16:9` to produce `9:16`) and fail-closed GPU-only enforcement for `/anthropic` (`MAC_MINI_M4_PRO_GPU`).
 
 CLI usage:
     python3 kit/anim.py sheet <video.mp4> <out.jpg> [n]
@@ -15,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -24,8 +28,86 @@ from typing import Any, Callable
 KIT = Path(__file__).resolve().parent
 ENGINE_B_ROOT = KIT.parent
 W, H, FPS = 1080, 1920, 30
+ASPECT_CANVAS: dict[str, tuple[int, int]] = {
+    "9:16": (1080, 1920),
+    "16:9": (1920, 1080),
+}
 SAFE_TOP, SAFE_BOTTOM, SAFE_SIDE = 220, 1500, 100
 HYPERFRAMES = "hyperframes@0.8.34"
+MAC_GPU_ROUTE = "MAC_MINI_M4_PRO_GPU"
+GPU_ONLY_STYLES = frozenset({"anthropic", "anthropic_locked_horizon"})
+
+
+def resolve_aspect_canvas(spec_or_aspect: dict[str, Any] | str | None = None) -> tuple[str, int, int]:
+    """Resolve declarative aspect (`9:16` or `16:9`) to native `(aspect, width, height)` (NO crop)."""
+    if isinstance(spec_or_aspect, dict):
+        raw_aspect = str(spec_or_aspect.get("aspect") or spec_or_aspect.get("aspect_ratio") or "9:16").strip()
+        raw_res = spec_or_aspect.get("resolution")
+    elif isinstance(spec_or_aspect, str) and spec_or_aspect.strip():
+        raw_aspect = spec_or_aspect.strip()
+        raw_res = None
+    else:
+        raw_aspect = "9:16"
+        raw_res = None
+
+    if raw_aspect not in ASPECT_CANVAS:
+        raise ValueError(
+            f"Unsupported aspect '{raw_aspect}'; expected one of {tuple(ASPECT_CANVAS.keys())}"
+        )
+    width, height = ASPECT_CANVAS[raw_aspect]
+    if isinstance(raw_res, str) and raw_res.strip():
+        expected_res = f"{width}x{height}"
+        if raw_res.strip().lower() != expected_res:
+            raise ValueError(
+                f"Resolution '{raw_res}' does not match native aspect '{raw_aspect}' "
+                f"(expected '{expected_res}', never crop 16:9 to 9:16)"
+            )
+    return raw_aspect, width, height
+
+
+def is_gha_cpu_runner(env: dict[str, str] | None = None) -> bool:
+    """Detect GitHub Actions CPU-only runner environment."""
+    mapping = os.environ if env is None else env
+    return mapping.get("GITHUB_ACTIONS", "").strip().lower() == "true"
+
+
+def assert_gpu_route_allowed(
+    style: str,
+    spec: dict[str, Any],
+    *,
+    dry_run: bool = False,
+    env: dict[str, str] | None = None,
+    system_name: str | None = None,
+    machine_name: str | None = None,
+) -> None:
+    """Fail-closed guard: `/anthropic` (`anthropic_locked_horizon`) MUST run on Mac mini M4 Pro GPU only."""
+    norm_style = str(style or spec.get("style") or "").strip().lower()
+    if norm_style not in GPU_ONLY_STYLES:
+        return
+
+    route = str(spec.get("engine_route") or "").strip()
+    if route != MAC_GPU_ROUTE:
+        raise RuntimeError(
+            f"Style '{norm_style}' requires engine_route='{MAC_GPU_ROUTE}' (got {route!r}); "
+            "refusing to run heavy procedural shader on GHA CPU-only runners."
+        )
+
+    mapping = os.environ if env is None else env
+    if is_gha_cpu_runner(mapping):
+        raise RuntimeError(
+            f"Refusing to run '{norm_style}' on GitHub Actions CPU-only runner (GITHUB_ACTIONS=true). "
+            f"Execute on {MAC_GPU_ROUTE} via scripts/render_demo05_anthropic_mac_gpu.py."
+        )
+
+    if not dry_run:
+        sys_name = (system_name or platform.system()).lower()
+        mach_name = (machine_name or platform.machine()).lower()
+        if mapping.get("ALLOW_MAC_GPU_OVERRIDE", "").strip() != "1":
+            if sys_name != "darwin" or mach_name not in ("arm64", "aarch64"):
+                raise RuntimeError(
+                    f"Refusing live '{norm_style}' render on non-Apple-Silicon host "
+                    f"({sys_name}/{mach_name}); requires {MAC_GPU_ROUTE}."
+                )
 
 
 def resolve_node_modules() -> Path:
@@ -106,8 +188,8 @@ def plan_engine_b_sfx_audio(
     music_duck_mode: str = "sidechain",
     verify_manifest_sha256: bool = True,
 ) -> dict[str, Any]:
-    """Resolve `spec['sfx_kit']` cues and build FFmpeg filter_complex preserving LUFS & ducking."""
-    raw_cues = spec.get("sfx_kit") or []
+    """Resolve `spec['sfx_kit']` or `spec['sfx_kit_cues']` cues and build FFmpeg filter_complex preserving LUFS & ducking."""
+    raw_cues = spec.get("sfx_kit") or spec.get("sfx_kit_cues") or []
     if not raw_cues:
         return {"enabled": False, "cue_count": 0, "cues": [], "warnings": [], "filter_complex": None}
 
@@ -167,7 +249,39 @@ def load_spec(path: str | Path, defaults: dict[str, Any]) -> dict[str, Any]:
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
     for k, v in defaults.items():
         spec.setdefault(k, v)
-    unknown = sorted(set(spec) - set(defaults) - {"out", "hold", "template", "style", "sfx_kit"})
+    unknown = sorted(
+        set(spec)
+        - set(defaults)
+        - {
+            "out",
+            "hold",
+            "template",
+            "style",
+            "sfx_kit",
+            "sfx_kit_cues",
+            "aspect",
+            "aspect_ratio",
+            "resolution",
+            "fps",
+            "duration_sec",
+            "engine_route",
+            "engine_note",
+            "spec_id",
+            "demo_order",
+            "style_bible_ref",
+            "upstream_ref",
+            "outputs",
+            "target_channels",
+            "brand_profile",
+            "brand_isolation_note",
+            "voice_override",
+            "narration_en",
+            "beats",
+            "opsec",
+            "clean_master_zero_text",
+            "ambient_loop_cc0_required",
+        }
+    )
     if unknown:
         print(f"note: ignoring unknown spec fields: {', '.join(unknown)}")
     return spec
@@ -180,6 +294,8 @@ def prepare(
     work: Path,
     three: bool = False,
     gsap: bool = False,
+    width: int = W,
+    height: int = H,
 ) -> Path:
     """Write the self-contained render work directory with zero symlinks."""
     if work.exists():
@@ -192,7 +308,12 @@ def prepare(
 
     html = template_path.read_text(encoding="utf-8")
     data = json.dumps(spec, ensure_ascii=False).replace("</", "<\\/")
-    rendered_html = html.replace("__SPEC__", data).replace("__DURATION__", f"{dur:.3f}")
+    rendered_html = (
+        html.replace("__SPEC__", data)
+        .replace("__DURATION__", f"{dur:.3f}")
+        .replace("__WIDTH__", str(int(width)))
+        .replace("__HEIGHT__", str(int(height)))
+    )
     (work / "index.html").write_text(rendered_html, encoding="utf-8")
 
     nm = resolve_node_modules()
@@ -294,21 +415,31 @@ def build(
     gsap: bool = False,
     check: Callable[[dict[str, Any]], None] | None = None,
     argv: list[str] | None = None,
+    style_name: str | None = None,
 ) -> dict[str, Any]:
-    """Builder CLI: build.py <spec.json> [--dry-run] [--snap 1.5,3.2]."""
+    """Builder CLI: build.py <spec.json> [--dry-run] [--snap 1.5,3.2] [--aspect 9:16|16:9]."""
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] in ("-h", "--help"):
-        sys.exit(f"usage: {Path(sys.argv[0]).name} <spec.json> [--dry-run] [--snap 1.5,3.2]")
+        sys.exit(
+            f"usage: {Path(sys.argv[0]).name} <spec.json> [--dry-run] [--snap 1.5,3.2] [--aspect 9:16|16:9]"
+        )
 
     dry_run = "--dry-run" in args
     snap: list[float] | None = None
     sfx_kit_dir: Path | None = None
+    aspect_override: str | None = None
     skip_indices: set[int] = set()
     if "--snap" in args:
         idx = args.index("--snap")
         if idx + 1 >= len(args):
             sys.exit("error: --snap requires comma-separated timestamps")
         snap = [float(x) for x in args[idx + 1].split(",")]
+        skip_indices.update({idx, idx + 1})
+    if "--aspect" in args:
+        idx = args.index("--aspect")
+        if idx + 1 >= len(args):
+            sys.exit("error: --aspect requires '9:16' or '16:9'")
+        aspect_override = args[idx + 1].strip()
         skip_indices.update({idx, idx + 1})
     if "--sfx-kit-dir" in args:
         idx = args.index("--sfx-kit-dir")
@@ -331,10 +462,20 @@ def build(
     spec_path = spec_path.resolve()
 
     spec = load_spec(spec_path, defaults)
+    if aspect_override is not None:
+        spec["aspect"] = aspect_override
+    aspect, width, height = resolve_aspect_canvas(spec)
+    spec["aspect"] = aspect
+    spec["width"] = width
+    spec["height"] = height
+
+    resolved_style = style_name or str(spec.get("style") or "")
+    assert_gpu_route_allowed(resolved_style, spec, dry_run=dry_run)
+
     if check:
         check(spec)
 
-    calc_dur = duration_fn(spec) if duration_fn else 4.0
+    calc_dur = duration_fn(spec) if duration_fn else float(spec.get("duration_sec") or 4.0)
     dur = calc_dur + float(spec.get("hold", 0))
     out = Path(spec["out"]) if spec.get("out") else spec_path.with_suffix(".mp4")
     if not out.is_absolute():
@@ -353,14 +494,15 @@ def build(
         "template": str(template_path),
         "output": str(out),
         "duration_sec": round(dur, 3),
-        "width": W,
-        "height": H,
-        "fps": FPS,
+        "aspect": aspect,
+        "width": width,
+        "height": height,
+        "fps": int(spec.get("fps") or FPS),
         "three": three,
         "gsap": gsap,
         "node_modules": str(resolve_node_modules()),
     }
-    if spec.get("sfx_kit"):
+    if spec.get("sfx_kit") or spec.get("sfx_kit_cues"):
         if sfx_kit_dir is None:
             sys.exit("error: spec includes 'sfx_kit' cues but no --sfx-kit-dir or WYZOWL_SFX_KIT_DIR was provided")
         plan["sfx_kit"] = plan_engine_b_sfx_audio(spec, sfx_kit_dir)
@@ -370,7 +512,7 @@ def build(
 
     check_setup(three=three, gsap=gsap)
     work = spec_path.parent / ".work" / out.stem
-    prepare(template_path, spec, dur, work, three=three, gsap=gsap)
+    prepare(template_path, spec, dur, work, three=three, gsap=gsap, width=width, height=height)
     if snap:
         snapshots(work, snap, out.with_suffix(".snaps"))
         return plan

@@ -280,7 +280,7 @@ def parse_director_scene_plan(
     )
     rc = spec.get("render_config") or spec.get("render") or {}
     spec_id = str(spec.get("spec_id") or "map_light_scene").strip()
-    aspect_ratio = str(spec.get("aspect_ratio", "9:16")).strip()
+    aspect_ratio = str(spec.get("aspect") or spec.get("aspect_ratio") or "9:16").strip()
     if aspect_ratio not in ASPECT_CANVAS:
         raise ValueError(f"Unsupported aspect_ratio '{aspect_ratio}'")
     width, height = ASPECT_CANVAS[aspect_ratio]

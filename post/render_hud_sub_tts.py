@@ -755,6 +755,20 @@ def resolve_brand_profile_name(
     if not isinstance(spec, dict):
         return DEFAULT_BRAND_PROFILE
 
+    art_override = (
+        spec.get("art_direction_override")
+        if isinstance(spec.get("art_direction_override"), dict)
+        else {}
+    )
+    if art_override.get("disable_zeromeridian_watermark") is True:
+        return "nwl_tpl04"
+
+    raw_spec_profile = str(spec.get("brand_profile") or "").strip().lower()
+    if raw_spec_profile in ("nwl_neutral_no_zeromeridian_wm", "nwl_tpl04"):
+        return "nwl_tpl04"
+    if raw_spec_profile in BRAND_PROFILE_PRESETS:
+        return raw_spec_profile
+
     spec_branding = spec.get("branding") if isinstance(spec.get("branding"), dict) else {}
     channel_en = str(spec_branding.get("channel_en") or "").strip().lower()
     handle_en = str(spec_branding.get("handle_en") or "").strip().lower()
@@ -766,7 +780,12 @@ def resolve_brand_profile_name(
     style = str(spec.get("style") or "").strip().upper()
     stage = str((spec.get("render_config") or {}).get("stage") or "").strip().lower()
 
-    if "nwl_tpl_04" in template_id or template_id.startswith("nwl_") or spec_id.startswith("nwl_"):
+    if (
+        "nwl_tpl_04" in template_id
+        or template_id.startswith("nwl_")
+        or spec_id.startswith("nwl_")
+        or style == "ENGINE_A_DARK_BLUEPRINT_XRAY"
+    ):
         return "nwl_tpl04"
     if (
         style in ("CUTAWAY_XRAY", "XRAY_CUTAWAY_M4PRO")

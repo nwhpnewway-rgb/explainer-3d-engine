@@ -35,6 +35,7 @@ ALLOWED_WORKFLOWS = (
     "04_engine_a_reefer_poc.yml",
     "05_engine_b_procedural_shorts.yml",
     "06_engine_c_netflix_doc.yml",
+    "07_demo_showcase_matrix.yml",
 )
 
 BINARY_EXTENSIONS = {
@@ -42,6 +43,7 @@ BINARY_EXTENSIONS = {
     ".mov",
     ".mkv",
     ".wav",
+    ".ogg",
     ".mp3",
     ".aac",
     ".png",
@@ -60,10 +62,10 @@ SECRET_PATTERNS = [
     re.compile(r"\b" + p + r"[A-Za-z0-9_-]{8,}\b")
     for p in ("ghp_", "github_pat_", "ibk_", "ibsec_", "xoxb-", "xapp-", "AIza", "AKIA")
 ]
-PERSONAL_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@(?:gmail|yahoo|hotmail|outlook)\.com\b", re.IGNORECASE)
+PERSONAL_EMAIL_RE = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@(?:gmail|yahoo|hotmail|outlook)\.com\b", re.IGNORECASE)
 DRIVE_URL_RE = re.compile(r"(?:drive|docs)\.google\.com/(?:drive/folders|spreadsheets/d|file/d)/[A-Za-z0-9_-]{20,}")
 # Catch standalone Google Drive folder/file IDs (33-44 chars starting with '1' + mixed case/digits)
-DRIVE_ID_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_-])1(?=[A-Za-z0-9_-]{31,43}(?![A-Za-z0-9_-]))(?=.*[A-Z])(?=.*[a-z])(?=.*\d)[A-Za-z0-9_-]{32,43}")
+DRIVE_ID_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_-])1(?=[A-Za-z0-9_-]{31,43}(?![A-Za-z0-9_-]))(?=[A-Za-z0-9_-]*[A-Z])(?=[A-Za-z0-9_-]*[a-z])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{32,43}")
 
 
 def _write_synthetic_rgba_png(path: Path, width: int, height: int) -> Path:

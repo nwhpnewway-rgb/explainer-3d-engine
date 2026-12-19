@@ -23,11 +23,90 @@ export const SEMANTIC_ACCENTS = Object.freeze({
   coldAirMist: 0x67e8f9,
   warmReturnOrange: 0xf97316,
   warmReturnGlow: 0xfdba74,
-  redLoadLine: 0xdc2626,
+  redLoadLine: 0xef4444,
+  blueprintBgTop: 0x0a1628,
+  blueprintBgBottom: 0x0d1f3c,
 });
 
 export const ARCHITECTURAL_EDGE_COLOR = 0x2d3036;
 export const ARCHITECTURAL_EDGE_OPACITY = 0.44;
+export const XRAY_EDGE_GLOW_COLOR = 0x06b6d4;
+export const XRAY_EDGE_GLOW_OPACITY = 0.72;
+
+/**
+ * Create a Dark Technical Blueprint translucent X-Ray glass material with cyan edge glow
+ * (informed by CloudAI-X/threejs-skills PBR & glass material guidance).
+ */
+export function createXRayGlassMaterial(opts = {}) {
+  const mat = new THREE.MeshPhysicalMaterial({
+    color: opts.color ?? 0x1e3a5f,
+    emissive: opts.emissive ?? 0x06b6d4,
+    emissiveIntensity: opts.emissiveIntensity ?? 0.14,
+    roughness: opts.roughness ?? 0.18,
+    metalness: opts.metalness ?? 0.1,
+    transmission: opts.transmission ?? 0.0,
+    transparent: true,
+    opacity: opts.opacity ?? 0.24,
+    depthWrite: false,
+    side: opts.side ?? THREE.DoubleSide,
+  });
+  mat.userData.isXRayGlass = true;
+  mat.userData.baseOpacity = opts.opacity ?? 0.24;
+  return mat;
+}
+
+/**
+ * Generate a Dark Technical Blueprint gradient (#0A1628 -> #0D1F3C) with 1px cyan (#06B6D4,
+ * opacity 0.15) blueprint grid texture for WebGL scene.background.
+ */
+export function createDarkBlueprintBackdropTexture(width = 1080, height = 1920) {
+  if (typeof document === "undefined") return null;
+  const cv = document.createElement("canvas");
+  cv.width = width;
+  cv.height = height;
+  const ctx = cv.getContext("2d");
+  if (!ctx) return null;
+
+  const grad = ctx.createLinearGradient(0, 0, 0, height);
+  grad.addColorStop(0, "#0A1628");
+  grad.addColorStop(1, "#0D1F3C");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, width, height);
+
+  // 1px cyan technical blueprint grid at opacity 0.15
+  const step = 48;
+  ctx.strokeStyle = "rgba(6, 182, 212, 0.15)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let x = 0.5; x < width; x += step) {
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, height);
+  }
+  for (let y = 0.5; y < height; y += step) {
+    ctx.moveTo(0, y);
+    ctx.lineTo(width, y);
+  }
+  ctx.stroke();
+
+  // Subtle major crosshair ticks every 4 cells
+  ctx.strokeStyle = "rgba(6, 182, 212, 0.26)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let x = 0.5; x < width; x += step * 4) {
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, height);
+  }
+  for (let y = 0.5; y < height; y += step * 4) {
+    ctx.moveTo(0, y);
+    ctx.lineTo(width, y);
+  }
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
 
 /**
  * Create a matte-clay or satin-graphite architectural CAD material locked to
@@ -413,10 +492,12 @@ export function projectObjectAnchor(object3d, camera, width, height) {
 export function createStudioStage(containerEl, opts = {}) {
   const width = opts.width ?? (containerEl.clientWidth || 1080);
   const height = opts.height ?? (containerEl.clientHeight || 1920);
-  const bgHex = opts.backgroundHex ?? 0x081120;
+  const bgHex = opts.backgroundHex ?? SEMANTIC_ACCENTS.blueprintBgTop;
+  const darkBlueprint = opts.darkBlueprint !== false;
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(bgHex);
+  const blueprintTex = darkBlueprint ? createDarkBlueprintBackdropTexture(width, height) : null;
+  scene.background = blueprintTex || new THREE.Color(bgHex);
 
   const camera = new THREE.PerspectiveCamera(opts.fov ?? 36, width / height, 0.1, 120);
   camera.position.set(11.5, 4.6, 13.5);
@@ -470,6 +551,20 @@ export function createStudioStage(containerEl, opts = {}) {
   const root = new THREE.Group();
   root.name = "engine_a_root";
   scene.add(root);
+
+  // Subtle 3D technical blueprint floor reference grid (cyan #06B6D4 @ 0.15 opacity)
+  if (darkBlueprint) {
+    const floorGrid = new THREE.GridHelper(28, 28, SEMANTIC_ACCENTS.coldAirCyan, SEMANTIC_ACCENTS.coldAirCyan);
+    floorGrid.name = "technical_blueprint_floor_grid";
+    floorGrid.position.set(0, -0.14, 0);
+    const mats = Array.isArray(floorGrid.material) ? floorGrid.material : [floorGrid.material];
+    for (const m of mats) {
+      m.transparent = true;
+      m.opacity = 0.15;
+      m.depthWrite = false;
+    }
+    scene.add(floorGrid);
+  }
 
   const setCameraPose = (pos, target, zoom = 1.0) => {
     camera.position.set(pos[0], pos[1], pos[2]);

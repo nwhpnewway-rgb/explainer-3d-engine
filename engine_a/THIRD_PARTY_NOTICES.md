@@ -35,3 +35,13 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+
+---
+
+## Dark Technical Blueprint Art Direction Reference (`CloudAI-X/threejs-skills`)
+
+- **Project:** `threejs-skills`
+- **Repository:** `https://github.com/CloudAI-X/threejs-skills`
+- **Pinned Commit SHA:** `0e181866f095b5f06d005133876e926515390d95`
+- **SPDX License:** `MIT` (MIT License, Copyright (c) 2026 CloudAI-X)

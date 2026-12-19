@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>MAP_LIGHT Diomede 3D Showcase</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: __WIDTH__px; height: __HEIGHT__px; overflow: hidden; background: #0A1628; }
+    #c { display: block; width: __WIDTH__px; height: __HEIGHT__px; }
+  </style>
+  <script type="importmap">
+    { "imports": { "three": "./vendor/three/three.module.js" } }
+  </script>
+</head>
+<body>
+  <canvas id="c" width="__WIDTH__" height="__HEIGHT__"></canvas>
+  <script type="module">
+    import * as THREE from "three";
+
+    const SPEC = __SPEC__;
+    const W = Number(__WIDTH__) || 1080;
+    const H = Number(__HEIGHT__) || 1920;
+    const DUR = Math.max(1.0, Number(__DURATION__) || Number(SPEC.duration_sec) || 30.0);
+    const IS_LANDSCAPE = W > H;
+
+    const renderer = new THREE.WebGLRenderer({
+      canvas: document.getElementById("c"),
+      antialias: true,
+      preserveDrawingBuffer: true,
+    });
+    renderer.setPixelRatio(1);
+    renderer.setSize(W, H, false);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.08;
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0a1628);
+    scene.fog = new THREE.FogExp2(0x0a1628, 0.032);
+
+    const camera = new THREE.PerspectiveCamera(IS_LANDSCAPE ? 40 : 44, W / H, 0.1, 140);
+
+    // Subtle deep-navy ocean bathymetry & Bering Strait grid
+    const oceanGeo = new THREE.PlaneGeometry(36, 36, 48, 48);
+    oceanGeo.rotateX(-Math.PI / 2);
+    const oceanPos = oceanGeo.attributes.position;
+    for (let i = 0; i < oceanPos.count; i++) {
+      const x = oceanPos.getX(i);
+      const z = oceanPos.getZ(i);
+      const trough = -0.22 * Math.exp(-((x / 1.1) ** 2));
+      const wave = 0.03 * Math.sin(x * 1.4) * Math.cos(z * 1.2);
+      oceanPos.setY(i, trough + wave);
+    }
+    oceanGeo.computeVertexNormals();
+    const oceanMesh = new THREE.Mesh(
+      oceanGeo,
+      new THREE.MeshStandardMaterial({ color: 0x0a1628, roughness: 0.62, metalness: 0.18 })
+    );
+    scene.add(oceanMesh);
+
+    // Lat/lon cyan graticule grid (#06B6D4)
+    const grid = new THREE.GridHelper(28, 28, 0x06b6d4, 0x06b6d4);
+    grid.position.y = 0.02;
+    const gMats = Array.isArray(grid.material) ? grid.material : [grid.material];
+    for (const m of gMats) {
+      m.transparent = true;
+      m.opacity = 0.18;
+    }
+    scene.add(grid);
+
+    // Low-poly extruded terrain helper (#CBD5E1)
+    function makeIsland(cx, cz, rx, rz, peakH, seed) {
+      const geo = new THREE.PlaneGeometry(rx * 2, rz * 2, 34, 34);
+      geo.rotateX(-Math.PI / 2);
+      const pos = geo.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i) / rx;
+        const z = pos.getZ(i) / rz;
+        const r2 = x * x + z * z;
+        const mask = Math.max(0, 1.0 - r2);
+        const ridge = 0.58 + 0.28 * Math.sin(x * 4.2 + seed) * Math.cos(z * 3.7 - seed);
+        const detail = 0.14 * Math.cos((x + z) * 8.5 + seed);
+        pos.setY(i, -0.05 + peakH * Math.pow(mask, 1.35) * Math.max(0.25, ridge + detail));
+      }
+      geo.computeVertexNormals();
+      const mesh = new THREE.Mesh(
+        geo,
+        new THREE.MeshStandardMaterial({
+          color: 0xcbd5e1,
+          roughness: 0.72,
+          metalness: 0.08,
+          flatShading: true,
+        })
+      );
+      mesh.position.set(cx, 0, cz);
+      const edges = new THREE.LineSegments(
+        new THREE.EdgesGeometry(geo, 16),
+        new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.22 })
+      );
+      mesh.add(edges);
+      return mesh;
+    }
+
+    // Twin Bering Strait islands: Big Diomede (west) & Little Diomede (east)
+    const bigDiomede = makeIsland(-1.55, 0.18, 1.18, 1.58, 0.96, 0.7);
+    const littleDiomede = makeIsland(1.38, -0.14, 0.86, 1.14, 0.74, 2.2);
+    scene.add(bigDiomede, littleDiomede);
+
+    // Dashed cyan (#06B6D4) International Date Line slicing the 3.8 km channel
+    const idlGroup = new THREE.Group();
+    const dashGeo = new THREE.BoxGeometry(0.055, 0.04, 0.36);
+    const dashMat = new THREE.MeshBasicMaterial({ color: 0x06b6d4 });
+    const idlDashes = [];
+    for (let i = -14; i <= 14; i++) {
+      const m = new THREE.Mesh(dashGeo, dashMat);
+      m.position.set(0.08 * Math.sin(i * 0.28), 0.08, i * 0.62);
+      idlGroup.add(m);
+      idlDashes.push(m);
+    }
+    scene.add(idlGroup);
+
+    // Vertical glowing translucent International Date Line curtain (splits Tuesday / Wednesday planes)
+    const curtainGeo = new THREE.PlaneGeometry(0.04, 1.85, 1, 1);
+    const curtainMat = new THREE.MeshBasicMaterial({
+      color: 0x06b6d4,
+      transparent: true,
+      opacity: 0.22,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const curtainPlane = new THREE.Mesh(new THREE.PlaneGeometry(14, 1.75), curtainMat);
+    curtainPlane.rotation.y = Math.PI / 2;
+    curtainPlane.position.set(0, 0.9, 0);
+    scene.add(curtainPlane);
+
+    // Time-zone offset left/right translucent split planes (21-hour standard-time gap visual pulse)
+    const westPlaneMat = new THREE.MeshBasicMaterial({
+      color: 0x06b6d4,
+      transparent: true,
+      opacity: 0.0,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const eastPlaneMat = new THREE.MeshBasicMaterial({
+      color: 0xf97316,
+      transparent: true,
+      opacity: 0.0,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const westPlane = new THREE.Mesh(new THREE.PlaneGeometry(5.5, 10), westPlaneMat);
+    westPlane.rotation.x = -Math.PI / 2;
+    westPlane.position.set(-2.9, 0.06, 0);
+    const eastPlane = new THREE.Mesh(new THREE.PlaneGeometry(5.5, 10), eastPlaneMat);
+    eastPlane.rotation.x = -Math.PI / 2;
+    eastPlane.position.set(2.9, 0.06, 0);
+    scene.add(westPlane, eastPlane);
+
+    // Orange (#F97316) geodesic arc bridging the 3.8 km channel
+    const arcCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-1.32, 0.55, 0.12),
+      new THREE.Vector3(-0.65, 1.18, 0.06),
+      new THREE.Vector3(0.0, 1.38, 0.0),
+      new THREE.Vector3(0.65, 1.15, -0.05),
+      new THREE.Vector3(1.22, 0.48, -0.10),
+    ]);
+    const arcGeo = new THREE.TubeGeometry(arcCurve, 48, 0.045, 12, false);
+    const arcMat = new THREE.MeshStandardMaterial({
+      color: 0xf97316,
+      emissive: 0xf97316,
+      emissiveIntensity: 0.85,
+      roughness: 0.3,
+    });
+    const arcMesh = new THREE.Mesh(arcGeo, arcMat);
+    scene.add(arcMesh);
+
+    // Twin beacons
+    const beaconGeo = new THREE.SphereGeometry(0.13, 20, 16);
+    const beaconW = new THREE.Mesh(beaconGeo, arcMat);
+    beaconW.position.set(-1.32, 0.56, 0.12);
+    const beaconE = new THREE.Mesh(beaconGeo, arcMat);
+    beaconE.position.set(1.22, 0.50, -0.10);
+    scene.add(beaconW, beaconE);
+
+    // Lighting rig
+    scene.add(new THREE.HemisphereLight(0xe2e8f0, 0x0a1628, 0.85));
+    const keyLight = new THREE.DirectionalLight(0xffffff, 2.2);
+    keyLight.position.set(6, 11, 7);
+    scene.add(keyLight);
+    const rimLight = new THREE.DirectionalLight(0x06b6d4, 1.35);
+    rimLight.position.set(-7, 5, -8);
+    scene.add(rimLight);
+
+    const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+    const smooth = (a, b, x) => {
+      const t = clamp((x - a) / Math.max(1e-6, b - a));
+      return t * t * (3 - 2 * t);
+    };
+    const lerp = (a, b, k) => a + (b - a) * k;
+
+    // 4-Beat camera & visual animation (0% burned text)
+    function renderAt(timeSec) {
+      const t = clamp(Number(timeSec) || 0, 0, DUR);
+      const u = t / DUR; // normalized 0..1 across 30s
+      const distMul = IS_LANDSCAPE ? 0.78 : 1.08;
+
+      let px = 0, py = 7.4, pz = 9.2;
+      let tx = 0, ty = 0.25, tz = 0;
+
+      if (u < 5 / 30) {
+        // Beat 1: High orbit push-in locking Bering Strait
+        const k = smooth(0, 5 / 30, u);
+        px = lerp(-4.2, -1.2, k) * distMul;
+        py = lerp(9.4, 6.2, k) * distMul;
+        pz = lerp(10.6, 6.8, k) * distMul;
+      } else if (u < 12 / 30) {
+        // Beat 2: Top-down tilt 45 deg showing cyan IDL & orange 3.8 km arc
+        const k = smooth(5 / 30, 12 / 30, u);
+        px = lerp(-1.2, 0.4, k) * distMul;
+        py = lerp(6.2, 5.4, k) * distMul;
+        pz = lerp(6.8, 5.1, k) * distMul;
+        ty = lerp(0.25, 0.55, k);
+      } else if (u < 22 / 30) {
+        // Beat 3: Low horizon glide showing 21-hour standard-time split planes
+        const k = smooth(12 / 30, 22 / 30, u);
+        px = lerp(0.4, 3.6, k) * distMul;
+        py = lerp(5.4, 2.35, k) * distMul;
+        pz = lerp(5.1, 5.8, k) * distMul;
+        ty = 0.45;
+      } else {
+        // Beat 4: Smooth pullback lock with clean center-bottom caption space
+        const k = smooth(22 / 30, 1.0, u);
+        px = lerp(3.6, 0.3, k) * distMul;
+        py = lerp(2.35, 6.0, k) * distMul;
+        pz = lerp(5.8, 8.6, k) * distMul;
+        ty = lerp(0.45, -0.35, k);
+      }
+
+      camera.position.set(px, py, pz);
+      camera.lookAt(tx, ty, tz);
+
+      // Reveal orange arc on Beat 2
+      const arcReveal = smooth(4.6 / 30, 7.2 / 30, u);
+      arcMesh.visible = arcReveal > 0.01;
+      arcGeo.setDrawRange(0, Math.floor(arcGeo.index.count * arcReveal));
+
+      // Pulse cyan/orange 21-hour split planes during Beat 3 & soft glow in Beat 4
+      const pulse = 0.5 + 0.5 * Math.sin(t * 2.8);
+      const splitOn = smooth(11.5 / 30, 13.5 / 30, u) * (1.0 - 0.55 * smooth(22.0 / 30, 26.0 / 30, u));
+      westPlaneMat.opacity = splitOn * (0.10 + 0.08 * pulse);
+      eastPlaneMat.opacity = splitOn * (0.10 + 0.08 * (1 - pulse));
+      curtainMat.opacity = 0.14 + 0.18 * smooth(4.5 / 30, 8.0 / 30, u) + 0.08 * pulse;
+
+      // Gentle beacon pulse
+      const bScale = 0.92 + 0.18 * Math.sin(t * 4.0);
+      beaconW.scale.setScalar(bScale);
+      beaconE.scale.setScalar(bScale);
+
+      renderer.render(scene, camera);
+    }
+
+    window.__renderAt = renderAt;
+    window.__mapLightReady = true;
+    renderAt(0);
+  </script>
+</body>
+</html>

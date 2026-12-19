@@ -2,10 +2,10 @@
 <html lang="en"><head><meta charset="utf-8">
 <style>
 *{margin:0;padding:0;box-sizing:border-box}
-html,body{width:1080px;height:1920px;overflow:hidden;background:#0b0c0e}
-#root{position:relative;width:1080px;height:1920px;overflow:hidden;font-family:'Inter','Be Vietnam Pro',system-ui,-apple-system,sans-serif;
+html,body{width:__WIDTH__px;height:__HEIGHT__px;overflow:hidden;background:#0b0c0e}
+#root{position:relative;width:__WIDTH__px;height:__HEIGHT__px;overflow:hidden;font-family:'Inter','Be Vietnam Pro',system-ui,-apple-system,sans-serif;
   background:radial-gradient(ellipse 80% 55% at 42% 48%,#2a2d33 0%,#16181b 55%,#0a0b0d 100%)}
-#c{position:absolute;left:0;top:0;width:1080px;height:1920px;display:block}
+#c{position:absolute;left:0;top:0;width:__WIDTH__px;height:__HEIGHT__px;display:block}
 #hd{position:absolute;left:110px;top:250px;font:500 26px 'JetBrains Mono',ui-monospace,monospace;letter-spacing:.16em;color:#7d828a}
 #hd b{color:#e9e6e1;font-weight:500}
 svg{position:absolute;left:0;top:0}
@@ -17,10 +17,10 @@ svg{position:absolute;left:0;top:0}
 <script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/addons/":"./vendor/three/addons/"}}</script>
 </head>
 <body>
-<div id="root" data-composition-id="main" data-start="0" data-duration="__DURATION__" data-fps="30" data-width="1080" data-height="1920">
-<canvas id="c" width="1080" height="1920"></canvas>
+<div id="root" data-composition-id="main" data-start="0" data-duration="__DURATION__" data-fps="30" data-width="__WIDTH__" data-height="__HEIGHT__">
+<canvas id="c" width="__WIDTH__" height="__HEIGHT__"></canvas>
 <div id="hd"><b id="hdt"></b> / <span id="hds"></span></div>
-<svg width="1080" height="1920" viewBox="0 0 1080 1920" id="leads"></svg>
+<svg width="__WIDTH__" height="__HEIGHT__" viewBox="0 0 __WIDTH__ __HEIGHT__" id="leads"></svg>
 <div id="labels"></div>
 <script type="module">
 import * as THREE from "three";

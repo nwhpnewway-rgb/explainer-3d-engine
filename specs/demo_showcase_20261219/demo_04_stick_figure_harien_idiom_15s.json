@@ -1,0 +1,79 @@
+{
+  "spec_id": "demo_04_stick_figure_harien_idiom_15s",
+  "demo_order": 4,
+  "engine_route": "GHA_PUBLIC_MATRIX",
+  "style": "stick_figure_experimental",
+  "upstream_ref": "artemnovitckii/claude-animation-skills@e225238a715e5533c0c8f1579eb159a2b849760a:skills/stick-figure",
+  "aspect": "9:16",
+  "resolution": "1080x1920",
+  "fps": 30,
+  "duration_sec": 15.0,
+  "outputs": [
+    "clean_master_zero_text",
+    "en_burned_sub"
+  ],
+  "target_channels": [
+    "HaRiEN Experimental Lane (STRICTLY SEPARATE from 4 Gouache Mascots)",
+    "Quick Math Explainer"
+  ],
+  "brand_isolation_note": "Do NOT mix stick-figure characters into locked HaRiEN V2 TOV 4-Mascot Gouache series (Word Origin / Idiom Split-Screen / 8_Templates).",
+  "voice_override": "OmniVoice EN 0.95x (do NOT download 1 GB local Kokoro/Parakeet models)",
+  "narration_en": "Break a leg never means get hurt! Theater folks wished actors good luck by saying the opposite — so if you hear break a leg before a big day, just smile and go shine.",
+  "beats": [
+    {
+      "id": "b1",
+      "start": 0.0,
+      "end": 4.0,
+      "camera": "whip_in_center",
+      "visual": "Stick actor on bright stage spotlight pauses with exaggerated question-mark face."
+    },
+    {
+      "id": "b2",
+      "start": 4.0,
+      "end": 10.0,
+      "camera": "quick_pan_compare",
+      "visual": "Split gag: silly hopping stick leg vs cheering theater curtain opening."
+    },
+    {
+      "id": "b3",
+      "start": 10.0,
+      "end": 15.0,
+      "camera": "bounce_lock_payoff",
+      "visual": "Confident stick actor bows under confetti dots with clean caption space."
+    }
+  ],
+  "sfx_kit_cues": [
+    {
+      "sound_id": "pop-medium-in",
+      "t_event": 0.5,
+      "overlaps_voiceover": true
+    },
+    {
+      "sound_id": "swish-soft",
+      "t_event": 4.0,
+      "overlaps_voiceover": true
+    },
+    {
+      "sound_id": "tone-step-1",
+      "t_event": 6.5,
+      "overlaps_voiceover": true
+    },
+    {
+      "sound_id": "tone-step-2",
+      "t_event": 8.0,
+      "overlaps_voiceover": true
+    },
+    {
+      "sound_id": "shimmer-short-bright",
+      "t_event": 12.2,
+      "overlaps_voiceover": true
+    }
+  ],
+  "opsec": {
+    "clean_master_zero_text": true,
+    "zero_family_pii": true,
+    "no_gore": true,
+    "cc0_audio_only": true,
+    "storage_policy": "0pct_vps_cloud_only"
+  }
+}

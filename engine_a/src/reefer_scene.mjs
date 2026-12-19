@@ -6,11 +6,14 @@
 import * as THREE from "three";
 import {
   SEMANTIC_ACCENTS,
+  XRAY_EDGE_GLOW_COLOR,
+  XRAY_EDGE_GLOW_OPACITY,
   addArchitecturalEdges,
   airVolume,
   boxPlate,
   createClayMaterial,
   createStudioStage,
+  createXRayGlassMaterial,
   projectObjectAnchor,
 } from "./engine_a_core.mjs";
 import { BEATS, REEFER_CONSTANTS, evaluateTimeline, simModel } from "./sim_model.mjs";
@@ -171,22 +174,42 @@ function buildInsulatedShell() {
   roof.position.set(WALL_T * 0.5, H + WALL_T / 2, 0);
   group.add(roof);
 
-  // Cutaway front wall panels (sliced smoothly left-to-right as simModel.cutawayProgress advances)
+  // Cutaway front wall panels — Dark Technical Blueprint translucent X-Ray glass shell with cyan edge glow
   const sliceCount = 10;
   const sliceWidth = L / sliceCount;
   const frontSlices = [];
   for (let i = 0; i < sliceCount; i++) {
     const x = -L / 2 + (i + 0.5) * sliceWidth;
-    const mat = createClayMaterial("clayLight", { transparent: true, opacity: 1.0 });
+    const mat = createXRayGlassMaterial({ opacity: 0.34 });
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(sliceWidth - 0.015, H, WALL_T), mat);
     mesh.name = `front_cutaway_slice_${i}`;
     mesh.position.set(x, H / 2, W / 2 + WALL_T / 2);
-    mesh.castShadow = true;
+    mesh.castShadow = false;
     mesh.receiveShadow = true;
-    addArchitecturalEdges(mesh, 20);
+    addArchitecturalEdges(mesh, 18, {
+      color: XRAY_EDGE_GLOW_COLOR,
+      opacity: XRAY_EDGE_GLOW_OPACITY,
+    });
     group.add(mesh);
     frontSlices.push({ mesh, mat, index: i, frac: (i + 0.5) / sliceCount });
   }
+
+  // Outer X-Ray wireframe edge-glow cage framing the 40 ft ISO reefer envelope
+  const shellCageGeo = new THREE.BoxGeometry(L + EVAP_LEN + WALL_T * 2 + 0.04, H + WALL_T * 2 + 0.04, W + WALL_T * 2 + 0.04);
+  const shellCageEdges = new THREE.EdgesGeometry(shellCageGeo, 15);
+  const shellCage = new THREE.LineSegments(
+    shellCageEdges,
+    new THREE.LineBasicMaterial({
+      color: XRAY_EDGE_GLOW_COLOR,
+      transparent: true,
+      opacity: 0.62,
+      depthWrite: false,
+    }),
+  );
+  shellCage.name = "xray_shell_edge_glow_cage";
+  shellCage.position.set(-EVAP_LEN * 0.5, H / 2, 0);
+  shellCage.renderOrder = 5;
+  group.add(shellCage);
 
   // Interior Red Load Line stripe painted on back wall & bulkhead at 125mm below ceiling
   const redMat = new THREE.MeshStandardMaterial({
@@ -267,7 +290,8 @@ export function mountReeferScene(containerEl, opts = {}) {
   const stage = createStudioStage(containerEl, {
     width: opts.width ?? REEFER_CONSTANTS.canvasWidth,
     height: opts.height ?? REEFER_CONSTANTS.canvasHeight,
-    backgroundHex: 0x081120,
+    backgroundHex: SEMANTIC_ACCENTS.blueprintBgTop,
+    darkBlueprint: opts.darkBlueprint !== false,
     pixelRatio: opts.pixelRatio ?? 1,
   });
 
@@ -397,11 +421,11 @@ export function mountReeferScene(containerEl, opts = {}) {
     const preset = CAMERA_PRESETS[state.cameraPreset] || CAMERA_PRESETS.hero_40hc;
     stage.setCameraPose(preset.pos, preset.target, state.cameraZoom);
 
-    // Animate cutaway front-wall slices smoothly
+    // Animate cutaway front-wall X-Ray glass slices smoothly
     for (const s of shell.frontSlices) {
       const reveal = Math.max(0, Math.min(1, (s.frac - state.cutawayProgress) * 5.0));
       s.mesh.visible = reveal > 0.03;
-      s.mat.opacity = reveal;
+      s.mat.opacity = reveal * 0.34;
     }
 
     // Animate top cargo stack height based on loadHeightPct (88% safe vs 104% touching roof)

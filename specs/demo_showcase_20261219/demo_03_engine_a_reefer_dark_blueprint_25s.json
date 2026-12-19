@@ -1,0 +1,109 @@
+{
+  "spec_id": "demo_03_engine_a_reefer_dark_blueprint_25s",
+  "demo_order": 3,
+  "engine_route": "GHA_PUBLIC_MATRIX",
+  "style": "ENGINE_A_DARK_BLUEPRINT_XRAY",
+  "style_bible_ref": "STYLE_BIBLE_ENGINE_A_DARK_BLUEPRINT.VIDEO.md",
+  "aspect": "9:16",
+  "resolution": "1080x1920",
+  "fps": 30,
+  "duration_sec": 25.0,
+  "outputs": [
+    "clean_master_zero_text",
+    "en_burned_sub"
+  ],
+  "target_channels": [
+    "Track 2 X-Ray",
+    "NWL TPL_04"
+  ],
+  "brand_profile": "nwl_neutral_no_zeromeridian_wm",
+  "source_spec_ref": "specs/poc/xray_04_reefer_container_airflow.json",
+  "art_direction_override": {
+    "background": "gradient(#0A1628, #0D1F3C)",
+    "grid_overlay": "technical_blueprint_1px_cyan_opacity_0.15",
+    "shell_material": "translucent_xray_glass_with_edges_glow",
+    "supply_air_color": "#06B6D4",
+    "return_and_overload_color": "#F97316",
+    "red_load_line_color": "#EF4444",
+    "disable_zeromeridian_watermark": true
+  },
+  "footer_source_text": {
+    "vi": "Nguồn: ISO 668 · ISO 1496-2 · Sổ tay Container Lạnh",
+    "en": "Source: ISO 668 · ISO 1496-2 · Refrigerated Container Handbook"
+  },
+  "metrics_ssot_ref": {
+    "container_length_ft": 40,
+    "tbar_floor_height_mm": 65,
+    "red_load_line_clearance_mm": 125,
+    "supply_air_temp_c": 2,
+    "short_circuit_reach_pct": 35,
+    "short_circuit_rear_temp_c": 12,
+    "overload_simulation_note": "35% and 12 C are illustrative severe-overload simulation values."
+  },
+  "narration_en": "Inside a 40 ft reefer, cold air never drops from the ceiling. 65 mm T-bar rails drive 2 °C air under pallets, rising through cargo to return across a 125 mm top gap. Stack past the Red Load Line, and in this overload simulation cold reach drops to 35% while rear cargo climbs to 12 °C.",
+  "beats": [
+    {
+      "id": "b1",
+      "start": 0.0,
+      "end": 5.0,
+      "camera": "iso_3q_dark_blueprint",
+      "visual": "Unbranded 40 ft reefer CAD outline glows against #0A1628 grid; shell peels translucent."
+    },
+    {
+      "id": "b2",
+      "start": 5.0,
+      "end": 12.0,
+      "camera": "low_floor_push_in",
+      "visual": "Cyan #06B6D4 laminar flow races underneath 65 mm T-bar floor rails and lifts through pallets."
+    },
+    {
+      "id": "b3",
+      "start": 12.0,
+      "end": 19.0,
+      "camera": "ceiling_return_pan",
+      "visual": "Warm air glides across 125 mm ceiling clearance; cargo rises past Red Load Line #EF4444."
+    },
+    {
+      "id": "b4",
+      "start": 19.0,
+      "end": 25.0,
+      "camera": "overload_split_lock",
+      "visual": "Orange #F97316 short-circuit traps flow at 35% reach; rear turns warm amber (12 C illustrative sim)."
+    }
+  ],
+  "sfx_kit_cues": [
+    {
+      "sound_id": "digital-blip-subtle",
+      "t_event": 0.4,
+      "overlaps_voiceover": true
+    },
+    {
+      "sound_id": "whoosh-fast-soft",
+      "t_event": 5.2,
+      "overlaps_voiceover": true
+    },
+    {
+      "sound_id": "mechanical-shutter-light",
+      "t_event": 12.0,
+      "overlaps_voiceover": true
+    },
+    {
+      "sound_id": "notification-alert-soft",
+      "t_event": 16.5,
+      "overlaps_voiceover": true
+    },
+    {
+      "sound_id": "data-bar-grow",
+      "t_event": 20.0,
+      "overlaps_voiceover": true
+    }
+  ],
+  "opsec": {
+    "clean_master_zero_text": true,
+    "opsec_no_vessel_names": true,
+    "opsec_no_carrier_names": true,
+    "no_gore": true,
+    "cc0_audio_only": true,
+    "storage_policy": "0pct_vps_cloud_only"
+  }
+}

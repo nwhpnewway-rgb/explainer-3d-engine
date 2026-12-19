@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Stick Figure Experimental Renderer</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #000; }
+    #c { display: block; }
+  </style>
+  <script>
+    (function initStickConfig() {
+      const p = new URLSearchParams(window.location.search);
+      const aspect = p.get('aspect') || '9:16';
+      const defaultW = aspect === '16:9' ? 1920 : 1080;
+      const defaultH = aspect === '16:9' ? 1080 : 1920;
+      window.__STICK_CONFIG = Object.assign(
+        {
+          aspect,
+          width: Number(p.get('width')) || defaultW,
+          height: Number(p.get('height')) || defaultH,
+          fps: Number(p.get('fps')) || 30,
+          duration: Number(p.get('duration')) || 15.0,
+          cleanMasterZeroText: p.get('clean') === '1',
+        },
+        window.__STICK_CONFIG || {}
+      );
+    })();
+  </script>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <script src="lib.js"></script>
+  <script src="chars.js"></script>
+  <script src="env.js"></script>
+  <script src="warp.js"></script>
+  <script src="shots.js"></script>
+  <script src="main.js"></script>
+</body>
+</html>

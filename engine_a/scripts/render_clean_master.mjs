@@ -9,9 +9,11 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
+  DARK_BLUEPRINT_THEME,
   REEFER_CONSTANTS,
   assertScopeAllowed,
   evaluateTimeline,
+  resolveAspectCanvas,
 } from "../src/sim_model.mjs";
 
 const CHROME_CANDIDATES = [
@@ -160,6 +162,12 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a === "--html") opts.html = resolve(argv[++i]);
     else if (a === "--spec-id") opts.specId = argv[++i];
+    else if (a === "--aspect") {
+      const resolved = resolveAspectCanvas(argv[++i]);
+      opts.aspect = resolved.aspect;
+      opts.width = resolved.width;
+      opts.height = resolved.height;
+    }
     else if (a === "--width") opts.width = Number(argv[++i]);
     else if (a === "--height") opts.height = Number(argv[++i]);
     else if (a === "--fps") opts.fps = Number(argv[++i]);
@@ -175,9 +183,14 @@ function parseArgs(argv) {
 
 export async function runCleanRender(opts) {
   assertScopeAllowed(opts.specId);
-  if (opts.width !== 1080 || opts.height !== 1920) {
-    throw new Error(`Clean Master portrait contract requires 1080x1920, got ${opts.width}x${opts.height}.`);
+  const isPortrait = opts.width === 1080 && opts.height === 1920;
+  const isLandscape = opts.width === 1920 && opts.height === 1080;
+  if (!isPortrait && !isLandscape) {
+    throw new Error(
+      `Clean Master native aspect contract requires 1080x1920 (9:16) or 1920x1080 (16:9), got ${opts.width}x${opts.height}.`,
+    );
   }
+  const aspect = isLandscape ? "16:9" : "9:16";
   if (opts.fps !== 30) {
     throw new Error(`Clean Master contract requires 30fps, got ${opts.fps}.`);
   }
@@ -193,11 +206,15 @@ export async function runCleanRender(opts) {
       height: opts.height,
       fps: opts.fps,
     });
+    anchorsDoc.aspect_ratio = aspect;
     const manifest = {
       schema_version: "1.0.0",
       status: "dry_run_ok",
       spec_id: opts.specId,
       engine: "engine_a_threejs_cad",
+      art_direction: DARK_BLUEPRINT_THEME,
+      aspect,
+      disable_zeromeridian_watermark: true,
       storage_policy: "0pct_vps_cloud_only",
       clean_master_zero_text: true,
       clean_master_zero_ui: true,

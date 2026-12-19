@@ -4,8 +4,8 @@
 *{margin:0;padding:0;box-sizing:border-box}
 :root{--bg:#f8f9fa;--fg:#111827;--accent:#2563eb;--mute:#6b7280;--axis:#9ca3af;--grid:#e5e7eb}
 .dark{--bg:#0b0f19;--fg:#f3f4f6;--accent:#38bdf8;--mute:#94a3b8;--axis:#64748b;--grid:#1e293b}
-html,body{width:1080px;height:1920px;overflow:hidden;background:var(--bg)}
-#root{position:relative;width:1080px;height:1920px;overflow:hidden;background:var(--bg);color:var(--fg)}
+html,body{width:__WIDTH__px;height:__HEIGHT__px;overflow:hidden;background:var(--bg)}
+#root{position:relative;width:__WIDTH__px;height:__HEIGHT__px;overflow:hidden;background:var(--bg);color:var(--fg)}
 #lab{position:absolute;left:120px;top:330px;font:500 34px 'Inter','Be Vietnam Pro',system-ui,sans-serif;color:var(--mute);white-space:nowrap}
 #num{position:absolute;left:114px;top:382px;font:700 180px/1 'Inter Tight','Inter','Be Vietnam Pro',system-ui,sans-serif;letter-spacing:-.05em;font-variant-numeric:tabular-nums;white-space:nowrap}
 svg{position:absolute;left:0;top:0}
@@ -13,10 +13,10 @@ svg{position:absolute;left:0;top:0}
 .mo{font:500 26px 'Inter','Be Vietnam Pro',system-ui,sans-serif;fill:var(--axis)}
 </style></head>
 <body>
-<div id="root" data-composition-id="main" data-start="0" data-duration="__DURATION__" data-fps="30" data-width="1080" data-height="1920">
+<div id="root" data-composition-id="main" data-start="0" data-duration="__DURATION__" data-fps="30" data-width="__WIDTH__" data-height="__HEIGHT__">
 <div id="lab"></div>
 <div id="num">0</div>
-<svg width="1080" height="1920" viewBox="0 0 1080 1920">
+<svg width="__WIDTH__" height="__HEIGHT__" viewBox="0 0 __WIDTH__ __HEIGHT__">
   <line class="grid" id="g1" x1="120" y1="1050" x2="120" y2="1050" stroke-width="2"/>
   <line class="grid" id="g2" x1="120" y1="770" x2="120" y2="770" stroke-width="2"/>
   <line class="base" id="g0" x1="120" y1="1330" x2="120" y2="1330" stroke-width="2"/>

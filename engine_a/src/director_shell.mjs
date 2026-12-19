@@ -3,7 +3,7 @@
 // Supports Clean Master mode (`cleanMaster: true` or `?clean=1&ui=0&audio=0`) which disables
 // 100% of web chrome (dock, controls, subtitles, telemetry, callouts) and built-in kokoro-js voice.
 
-import { BEATS, REEFER_CONSTANTS } from "./sim_model.mjs";
+import { BEATS, DARK_BLUEPRINT_THEME, REEFER_CONSTANTS } from "./sim_model.mjs";
 
 function esc(value) {
   return String(value ?? "")
@@ -51,6 +51,7 @@ export function buildDirectorHtml({
     specId,
     width,
     height,
+    aspect: width > height ? "16:9" : "9:16",
     fps: REEFER_CONSTANTS.fps,
     durationSec: REEFER_CONSTANTS.targetDurationSec,
     cleanMaster: Boolean(cleanMaster),
@@ -59,6 +60,9 @@ export function buildDirectorHtml({
     telemetryEnabled: !cleanMaster,
     dockEnabled: !cleanMaster,
     kokoroEnabled: false,
+    darkBlueprint: true,
+    disableZeroMeridianWatermark: true,
+    footerSourceEn: DARK_BLUEPRINT_THEME.footerSourceEn,
     beats: BEATS,
   };
 
@@ -95,7 +99,7 @@ export function buildDirectorHtml({
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: #081120;
+      background: linear-gradient(180deg, #0A1628 0%, #0D1F3C 100%);
       font-family: system-ui, -apple-system, sans-serif;
       color: #f1f0ea;
     }
@@ -105,7 +109,7 @@ export function buildDirectorHtml({
       width: 100vw;
       height: 100vh;
       overflow: hidden;
-      background: #081120;
+      background: linear-gradient(180deg, #0A1628 0%, #0D1F3C 100%);
     }
     html[data-clean-master="true"] .sd-top,
     html[data-clean-master="true"] .sd-telemetry,

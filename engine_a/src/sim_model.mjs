@@ -12,9 +12,40 @@ export const COLOR_LOCK_HEX = Object.freeze({
   coldAirMist: "#67E8F9",
   warmReturnOrange: "#F97316",
   warmReturnGlow: "#FDBA74",
-  redLoadLine: "#DC2626",
-  studioBg: "#081120",
+  redLoadLine: "#EF4444",
+  studioBg: "#0A1628",
+  studioBgBottom: "#0D1F3C",
 });
+
+export const DARK_BLUEPRINT_THEME = Object.freeze({
+  background: "gradient(#0A1628, #0D1F3C)",
+  bgTopHex: "#0A1628",
+  bgBottomHex: "#0D1F3C",
+  gridOverlay: "technical_blueprint_1px_cyan_opacity_0.15",
+  gridColorHex: "#06B6D4",
+  gridOpacity: 0.15,
+  shellMaterial: "translucent_xray_glass_with_edges_glow",
+  supplyAirColor: "#06B6D4",
+  returnAndOverloadColor: "#F97316",
+  redLoadLineColor: "#EF4444",
+  disableZeroMeridianWatermark: true,
+  footerSourceEn: "Source: ISO 668 · ISO 1496-2 · Refrigerated Container Handbook",
+  footerSourceVi: "Nguồn: ISO 668 · ISO 1496-2 · Sổ tay Container Lạnh",
+});
+
+export const ASPECT_CANVAS = Object.freeze({
+  "9:16": Object.freeze({ width: 1080, height: 1920 }),
+  "16:9": Object.freeze({ width: 1920, height: 1080 }),
+});
+
+export function resolveAspectCanvas(aspect = "9:16") {
+  const key = String(aspect || "9:16").trim();
+  const entry = ASPECT_CANVAS[key];
+  if (!entry) {
+    throw new Error(`Unsupported aspect '${key}'. Expected '9:16' or '16:9' (no 16:9->9:16 cropping).`);
+  }
+  return { aspect: key, width: entry.width, height: entry.height };
+}
 
 export const REEFER_CONSTANTS = Object.freeze({
   specId: "xray_04_reefer_container_airflow",

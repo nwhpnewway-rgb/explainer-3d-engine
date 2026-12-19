@@ -1,0 +1,86 @@
+{
+  "spec_id": "demo_01_map_light_diomede_30s",
+  "demo_order": 1,
+  "engine_route": "GHA_PUBLIC_MATRIX",
+  "style": "MAP_LIGHT",
+  "style_bible_ref": "STYLE_BIBLE_MAP_LIGHT_VOX.VIDEO.md",
+  "aspect": "9:16",
+  "resolution": "1080x1920",
+  "fps": 30,
+  "duration_sec": 30.0,
+  "outputs": [
+    "clean_master_zero_text",
+    "en_burned_sub"
+  ],
+  "target_channels": [
+    "ZeroMeridian EN",
+    "Kinh Tuyen So 0 VN"
+  ],
+  "brand_profile": "zeromeridian_en",
+  "source_spec_ref": "specs/poc/poc_geo_diomede_21h.json",
+  "narration_en": "These two islands sit less than four kilometers apart in the Bering Strait. Yet on standard time, one sits twenty-one hours ahead of the other. Look straight down the International Date Line drawn between Big Diomede and Little Diomede. Stand on one shore on Tuesday morning, look across the frozen channel, and you are staring straight into Wednesday. Tomorrow is closer than your morning walk.",
+  "beats": [
+    {
+      "id": "b1",
+      "start": 0.0,
+      "end": 5.0,
+      "camera": "high_orbit_push_in",
+      "visual": "Deep navy #0A1628 globe locks Bering Strait; twin low-poly islands extruded in #CBD5E1."
+    },
+    {
+      "id": "b2",
+      "start": 5.0,
+      "end": 12.0,
+      "camera": "top_down_tilt_45",
+      "visual": "Cyan #06B6D4 dashed International Date Line slices channel; orange #F97316 arc bridges 3.8 km gap."
+    },
+    {
+      "id": "b3",
+      "start": 12.0,
+      "end": 22.0,
+      "camera": "low_horizon_glide",
+      "visual": "Standard time-zone offset visual pulse (21-hour gap on standard time) splits left/right planes."
+    },
+    {
+      "id": "b4",
+      "start": 22.0,
+      "end": 30.0,
+      "camera": "smooth_pullback_lock",
+      "visual": "Twin islands glow softly inside safe-frame with clean center-bottom caption space."
+    }
+  ],
+  "sfx_kit_cues": [
+    {
+      "sound_id": "whoosh-medium-soft",
+      "t_event": 0.6,
+      "overlaps_voiceover": true
+    },
+    {
+      "sound_id": "data-chart-reveal",
+      "t_event": 5.4,
+      "overlaps_voiceover": true
+    },
+    {
+      "sound_id": "tone-ding-mid",
+      "t_event": 12.5,
+      "overlaps_voiceover": true
+    },
+    {
+      "sound_id": "impact-light-firm",
+      "t_event": 22.0,
+      "overlaps_voiceover": true
+    },
+    {
+      "sound_id": "shimmer-short-soft",
+      "t_event": 27.5,
+      "overlaps_voiceover": true
+    }
+  ],
+  "opsec": {
+    "clean_master_zero_text": true,
+    "opsec_no_vessel_names": true,
+    "no_gore": true,
+    "cc0_audio_only": true,
+    "storage_policy": "0pct_vps_cloud_only"
+  }
+}

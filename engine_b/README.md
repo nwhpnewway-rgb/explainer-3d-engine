@@ -1,22 +1,27 @@
-# Engine B — Procedural 3D & Motion-Graphics Shorts (`9:16`)
+# Engine B — Procedural 3D & Motion-Graphics Renderer (`9:16` & `16:9` Native)
 
-Clean, symlink-free procedural shorts renderer extracted from
+Clean, symlink-free procedural video renderer extracted from
 [`artemnovitckii/claude-animation-skills`](https://github.com/artemnovitckii/claude-animation-skills)
-at commit `53f914f7c694b4d4db707e34ebf9af5b3fc18814` (MIT License — see [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)).
+at commit `e225238a715e5533c0c8f1579eb159a2b849760a` (MIT License — see [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)).
 
-## Supported Styles
+## Supported Styles (7 Selected Styles; Hard IP Exclusion Enforced)
 
-| Style | Directory | Engine | Resolution | Target Use |
+| Style | Directory | Engine | Native Aspect | Route / Guardrails |
 |---|---|---|---|---|
-| `zach-d-films` | `styles/zach_d_films/` | Three.js + Playwright + FFmpeg | `720x1280` -> upscale `1080x1920 @ 30fps` | 3D cartoon "what if" explainers with procedural characters, props, slow-mo impacts, and 1–3 word captions |
-| `breakdown` | `styles/breakdown/` | Three.js + GSAP/HyperFrames | `1080x1920 @ 30fps` (`4.2s`) | 6-layer exploded-view device/object breakdowns with leader callouts |
-| `map-route` | `styles/map_route/` | Three.js + HyperFrames | `1080x1920 @ 30fps` (`4.0s`) | White 3D city route animation with ETA countdown and destination pin |
-| `graph` | `styles/graph/` | SVG + GSAP + HyperFrames | `1080x1920 @ 30fps` (`4.0s`) | Minimal animated line graph with synchronized count-up number |
+| `zach-d-films` | `styles/zach_d_films/` | Three.js + Playwright + FFmpeg | `9:16` / `16:9` | 3D cartoon explainers |
+| `breakdown` | `styles/breakdown/` | Three.js + HyperFrames | `9:16` / `16:9` | 6-layer exploded-view breakdowns |
+| `map-route` | `styles/map_route/` | Three.js + HyperFrames | `9:16` / `16:9` | White 3D city route animation |
+| `graph` | `styles/graph/` | SVG + GSAP + HyperFrames | `9:16` / `16:9` | Minimal animated line graph |
+| `vox` (`vox_paper_collage`) | `styles/vox/` | Three.js + Stop-Motion Paper Collage | `9:16` / `16:9` | Folded paper map + halftone mountains + red yarn |
+| `stick-figure` (`stick_figure_experimental`) | `styles/stick_figure/` | Canvas 2D + Playwright + FFmpeg | `9:16` / `16:9` | Experimental lane isolated from 4-Mascot Gouache; 0% local 1 GB voice/ASR models |
+| `anthropic` (`anthropic_locked_horizon`) | `styles/anthropic/` | WebGL2 Procedural Shader | `16:9` / `9:16` | **MAC_MINI_M4_PRO_GPU ONLY** (refused on GHA CPU runners) |
+
+**Hard IP Exclusion:** `/kurzgesagt`, `/ps2`, `/sims`, `/roblox`, and `/minecraft` are permanently excluded and rejected fail-closed by `spec_validator.py`.
 
 ## Execution Policy (`--no-local-vps-render`)
 
-- **`0%` Heavy Runtimes on Control-Plane VPS (`control-plane host`):** Never run `npm install`, `npm ci`, Playwright Chromium downloads, or video rendering on the VPS. Only `spec_validator.py`, `node --check`, and `--dry-run` planning run on the VPS.
-- **`0%` Symlinks / Junctions:** All JS packages resolve directly from `engine_blueprint/engine_b/node_modules/` on the render host (local Apple Silicon workstation or GitHub Actions `ubuntu-latest`).
+- **`0%` Heavy Runtimes on Control-Plane VPS (`vpsg16gb`):** Never run `npm install`, `npm ci`, Playwright Chromium downloads, or video rendering on the VPS. Only `spec_validator.py`, `node --check`, and `--dry-run` planning run on the VPS.
+- **`0%` Symlinks / Junctions:** All JS packages resolve directly from `engine_blueprint/engine_b/node_modules/` on the render host (`hanario` Mac mini M4 Pro or GitHub Actions `ubuntu-latest`).
 - **`0%` Local Heavy Voice/ASR Models:** Voiceovers are produced via HaRiSystem's `OmniVoice`, `VieNeu-TTS`, or `edge-tts` pipelines. Pass their word-boundary JSON into `kit/words.py` and `styles/zach_d_films/engine/captions.py`.
 
 ## Offline Validation & Dry-Run (Safe Anywhere)
@@ -33,7 +38,7 @@ python3 engine_blueprint/engine_b/styles/map_route/build.py path/to/map_route.js
 python3 engine_blueprint/engine_b/styles/graph/build.py path/to/graph.json --dry-run
 ```
 
-## Live Render on Mac mini M4 Pro
+## Live Render on Mac mini M4 Pro (`hanario`)
 
 ```bash
 # One-time dependency install on Mac mini M4 Pro (Node >= 20, FFmpeg installed)

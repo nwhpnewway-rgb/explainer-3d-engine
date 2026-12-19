@@ -1,0 +1,181 @@
+name: 07 Demo Showcase Matrix (Clips 1-4 Public GHA, $0 Zero Secrets)
+
+on:
+  workflow_dispatch:
+    inputs:
+      aspect:
+        description: Native declarative aspect ratio (never crops 16:9 to 9:16)
+        required: false
+        default: "9:16"
+        type: choice
+        options:
+          - "9:16"
+          - "16:9"
+      tts_engine:
+        description: Free neural TTS engine (0% gTTS, 0% paid API, 0% 1GB local models)
+        required: false
+        default: edge-tts
+        type: choice
+        options:
+          - edge-tts
+          - offline_fallback
+      dry_run:
+        description: Validate specs & emit dry-run plans only (false = full live render + ffprobe QA)
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  demo-showcase-matrix:
+    name: Showcase ${{ matrix.clip.spec_id }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        clip:
+          - spec_id: demo_01_map_light_diomede_30s
+            spec_path: specs/demo_showcase_20261219/demo_01_map_light_diomede_30s.json
+            duration_sec: "30.0"
+          - spec_id: demo_02_vox_planes_avoid_tibet_20s
+            spec_path: specs/demo_showcase_20261219/demo_02_vox_planes_avoid_tibet_20s.json
+            duration_sec: "20.0"
+          - spec_id: demo_03_engine_a_reefer_dark_blueprint_25s
+            spec_path: specs/demo_showcase_20261219/demo_03_engine_a_reefer_dark_blueprint_25s.json
+            duration_sec: "25.0"
+          - spec_id: demo_04_stick_figure_harien_idiom_15s
+            spec_path: specs/demo_showcase_20261219/demo_04_stick_figure_harien_idiom_15s.json
+            duration_sec: "15.0"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Verify zero symlinks and strict Clip 5 GPU exclusion
+        env:
+          SPEC_ID: ${{ matrix.clip.spec_id }}
+          SPEC_PATH: ${{ matrix.clip.spec_path }}
+        run: |
+          set -euo pipefail
+          SYMLINKS="$(find . -not -path './.git*' -type l 2>/dev/null || true)"
+          if [ -n "${SYMLINKS}" ]; then
+            echo "Forbidden symlinks detected:"
+            echo "${SYMLINKS}"
+            exit 1
+          fi
+          case "${SPEC_ID}" in
+            *anthropic*|*demo_05*)
+              echo "Refusing GPU-only Clip #5 on CPU-only GHA runner: ${SPEC_ID}"
+              exit 1
+              ;;
+          esac
+          test -f "${SPEC_PATH}"
+
+      - name: Cache wyzowl/sfx-kit v1.0.0 (CC0-1.0, pinned commit)
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/wyzowl-sfx-kit-92780e7ab0cdfb557497a988089c47f46e8c7412
+          key: wyzowl-sfx-kit-${{ runner.os }}-92780e7ab0cdfb557497a988089c47f46e8c7412
+
+      - name: Fetch and SHA-256 verify wyzowl/sfx-kit v1.0.0
+        env:
+          SFX_KIT_CACHE_DIR: ${{ runner.temp }}/wyzowl-sfx-kit-92780e7ab0cdfb557497a988089c47f46e8c7412
+        run: |
+          set -euo pipefail
+          python3 sfx_kit/wyzowl_sfx.py fetch \
+            --cache-dir "${SFX_KIT_CACHE_DIR}" \
+            --verify-all \
+            --json
+          echo "WYZOWL_SFX_KIT_DIR=${SFX_KIT_CACHE_DIR}" >> "${GITHUB_ENV}"
+
+      - name: Install FFmpeg, DejaVu fonts, edge-tts, and Playwright Chromium (live mode)
+        if: ${{ !inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core espeak-ng >/dev/null
+          pip install --no-cache-dir edge-tts
+          (cd engine_b && npm install --no-audit --no-fund && npx playwright install --with-deps chromium)
+          (cd engine_a && npm install --no-audit --no-fund)
+
+      - name: Render Demo Showcase clip (Clean Master + EN Burned Sub + 6-Frame QA Sheet)
+        env:
+          SPEC_ID: ${{ matrix.clip.spec_id }}
+          SPEC_PATH: ${{ matrix.clip.spec_path }}
+          INPUT_ASPECT: ${{ inputs.aspect }}
+          INPUT_TTS: ${{ inputs.tts_engine }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="out/demo_showcase/${SPEC_ID}"
+          mkdir -p "${OUT_DIR}"
+          EXTRA_ARGS=()
+          if [ "${INPUT_DRY_RUN}" = "true" ]; then
+            EXTRA_ARGS+=(--dry-run)
+          fi
+          python3 stages/render_demo_showcase.py \
+            --spec "${SPEC_PATH}" \
+            --out-dir "${OUT_DIR}" \
+            --sfx-kit-dir "${WYZOWL_SFX_KIT_DIR}" \
+            --aspect "${INPUT_ASPECT}" \
+            --tts-engine "${INPUT_TTS}" \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Verify MP4 outputs via ffprobe (dimensions, 30fps, duration +-1.5s, 48kHz audio, non-zero size)
+        if: ${{ !inputs.dry_run }}
+        env:
+          SPEC_ID: ${{ matrix.clip.spec_id }}
+          EXPECTED_DUR: ${{ matrix.clip.duration_sec }}
+          INPUT_ASPECT: ${{ inputs.aspect }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, sys
+          sys.path.insert(0, ".")
+          from stages.render_demo_showcase import ffprobe_verify_mp4
+
+          spec_id = os.environ["SPEC_ID"]
+          dur = float(os.environ["EXPECTED_DUR"])
+          aspect = os.environ["INPUT_ASPECT"]
+          exp_w, exp_h = (1080, 1920) if aspect == "9:16" else (1920, 1080)
+          out_dir = pathlib.Path("out/demo_showcase") / spec_id
+          for suffix in ("_clean_master_0pct_text.mp4", "_en_burned_sub.mp4"):
+              mp4 = out_dir / f"{spec_id}{suffix}"
+              rep = ffprobe_verify_mp4(
+                  mp4,
+                  expected_width=exp_w,
+                  expected_height=exp_h,
+                  expected_fps=30,
+                  expected_duration_sec=dur,
+                  duration_tolerance_sec=1.5,
+                  expected_sample_rate=48000,
+              )
+              print("FFPROBE OK:", rep)
+          qa_sheet = out_dir / f"{spec_id}_qa_sheet.png"
+          assert qa_sheet.is_file() and qa_sheet.stat().st_size > 0, f"Missing QA sheet: {qa_sheet}"
+          print(f"QA SHEET OK: {qa_sheet} ({qa_sheet.stat().st_size} bytes)")
+          PY
+
+      - name: Upload Demo Showcase workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: demo-showcase-${{ matrix.clip.spec_id }}
+          path: |
+            out/demo_showcase/${{ matrix.clip.spec_id }}/${{ matrix.clip.spec_id }}_clean_master_0pct_text.mp4
+            out/demo_showcase/${{ matrix.clip.spec_id }}/${{ matrix.clip.spec_id }}_en_burned_sub.mp4
+            out/demo_showcase/${{ matrix.clip.spec_id }}/${{ matrix.clip.spec_id }}_qa_sheet.png
+            out/demo_showcase/${{ matrix.clip.spec_id }}/${{ matrix.clip.spec_id }}_qa_report.json
+          retention-days: 7
+          if-no-files-found: error
